@@ -9,7 +9,7 @@ export const HANDOFF_TIMEOUT_MS = 3000;
 const HANDOFF_POLL_MS = 30;
 
 // 跳转失败时保留在当前界面，用户还可以改用保存或复制。
-const MISSING_TRANSFER = '没有找到「大古快传」，请先安装后再分享';
+const MISSING_TRANSFER = '没有找到「大古快传」：在 ZTools 插件中心安装后，可把截图分享到本地目录或 SSH 服务器';
 const NO_NODE = '分享需要在 ZTools 中安装「大古快传」后使用';
 const PREPARE_FAILED = '准备分享文件失败';
 

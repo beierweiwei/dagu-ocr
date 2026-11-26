@@ -50,7 +50,7 @@ describe('大古截图把图片交给大古快传', () => {
     const result = await handoffToTransfer({ host, prepare: () => SHARE, discard, storage, dataUrl: DATA_URL, ...fast });
 
     expect(host.redirect).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ ok: false, message: '没有找到「大古快传」，请先安装后再分享' });
+    expect(result).toEqual({ ok: false, message: '没有找到「大古快传」：在 ZTools 插件中心安装后，可把截图分享到本地目录或 SSH 服务器' });
     expect(discard).toHaveBeenCalledWith(SHARE.fileName);
     expect(storage.values.has(PENDING_KEY)).toBe(false);
   });
