@@ -6,7 +6,7 @@ const distDir = fileURLToPath(new URL('../dist/', import.meta.url))
 
 mkdirSync(distDir, { recursive: true })
 
-for (const file of ['plugin.json', 'preload.js', 'icon.png', 'LICENSE', 'CHANGELOG.md', 'README.md']) {
+for (const file of ['plugin.json', 'preload.cjs', 'dagu-transfer-shared.cjs', 'icon.png', 'LICENSE', 'CHANGELOG.md', 'README.md']) {
   copyFileSync(`${pluginRoot}${file}`, `${distDir}${file}`)
 }
 

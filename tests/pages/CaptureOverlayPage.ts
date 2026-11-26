@@ -61,12 +61,36 @@ export function installZtoolsStub(viewport = VIEWPORT) {
       createBrowserWindow: (url: string, windowOptions: any) => {
         record('createBrowserWindow', { url, options: windowOptions })
         return { id: 1 }
+      },
+      // 与真实宿主一致：跳转接口无论找没找到目标都返回成功。找到时宿主会让本插件视图退出，
+      // 真实环境里由主窗口的 onPluginOut 写确认；这里直接模拟那一步写入同一个本地存储。
+      redirect: (label: unknown, payload: unknown) => {
+        record('redirect', { label, payload })
+        if ((window as any).__stubRedirectThrows) throw new Error('redirect failed')
+        if ((window as any).__stubTransferInstalled !== false) {
+          const pending = localStorage.getItem('dagu-ocr-share-pending')
+          if (pending) localStorage.setItem('dagu-ocr-share-ack', pending)
+        }
+        return true
       }
     }
     ;(window as any).__daguOcrWriteFile = (filePath: string, base64: string) => {
       record('writeFile', { filePath, length: String(base64).length })
       return true
     }
+    // 「分享到大古快传」：preload 写交接文件、宿主跳转。结果可按用例改写。
+    // 初始化脚本在页面里执行，不能引用模块作用域的常量；文件名与 TransferPage 的 SHARE_NAME 相同，
+    // 两边是否一致由 share.spec.ts 里对 SHARE_TOKEN 的断言把关。
+    ;(window as any).__daguOcrPrepareShare = (base64: string) => {
+      record('prepareShare', { length: String(base64).length })
+      const fileName = '截图-20261124-090507-abc123.png'
+      return { fileName, token: `dagu-transfer-share:${encodeURIComponent(fileName)}`, label: ['大古快传', '接收分享'] }
+    }
+    ;(window as any).__daguOcrDiscardShare = (fileName: string) => {
+      record('discardShare', { fileName })
+      return true
+    }
+    ;(window as any).__daguOcrShareAcked = () => (window as any).__stubShareAcked === true
   }
 }
 
@@ -95,6 +119,7 @@ export class CaptureOverlayPage {
   readonly closeButton: Locator
   readonly ocrButton: Locator
   readonly translateButton: Locator
+  readonly shareButton: Locator
   readonly undoButton: Locator
   readonly redoButton: Locator
   readonly subtoolbar: Locator
@@ -111,6 +136,7 @@ export class CaptureOverlayPage {
     this.closeButton = page.locator('#capture-close')
     this.ocrButton = page.locator('#capture-ocr')
     this.translateButton = page.locator('#capture-translate')
+    this.shareButton = page.locator('#capture-share')
     this.undoButton = page.locator('#capture-undo')
     this.redoButton = page.locator('#capture-redo')
     this.subtoolbar = page.locator('#capture-subtoolbar')

@@ -1,40 +1,9 @@
 import { test, expect, Page } from '@playwright/test'
-import { OcrPage } from '../../pages/OcrPage'
+import { OcrPage, installOcrHostStub } from '../../pages/OcrPage'
 import { CaptureOverlayPage } from '../../pages/CaptureOverlayPage'
 import { TEST_IMAGE_1x1 } from '../../fixtures/test-data'
 
-async function installMockZTools(page: Page) {
-  await page.addInitScript(() => {
-    ;(window as any).__ztoolsExpendHeights = []
-    localStorage.setItem('dagu-ocr.preferences', JSON.stringify({
-      ocrProviderId: 'ztools:mock-ocr',
-      translationProviderId: 'ztools:mock-translation',
-      sourceLang: 'auto',
-      targetLang: 'zh-CN',
-      syncSecrets: false
-    }))
-    ;(window as any).ztools = {
-      getThemeInfo: () => ({ isDark: true }),
-      onThemeChange: () => {},
-      setExpendHeight: (height: number) => {
-        ;(window as any).__ztoolsExpendHeights.push(height)
-      },
-      providers: {
-        getProviders: async (type: string) => [{
-          id: `mock-${type}`,
-          label: type === 'ocr' ? '测试 OCR 节点' : '测试翻译节点'
-        }],
-        invokeProvider: async (type: string, input: { text?: string }) => (
-          type === 'ocr' ? 'Mock OCR Result' : `Mock Translation: ${input.text || ''}`
-        )
-      },
-      copyText: (value: string) => {
-        ;(window as any).__copiedText = value
-        return true
-      }
-    }
-  })
-}
+const installMockZTools = (page: Page, theme: { isDark?: boolean } = {}) => installOcrHostStub(page, theme)
 
 async function installMicrosoftMockZTools(page: Page) {
   await page.addInitScript(() => {
@@ -89,14 +58,50 @@ test.describe('OCR 主页面功能测试', () => {
     await expect(ocrPage.status).toHaveText('')
   })
 
-  test('ZTools 深色主题下主页面仍保持 Web 浅色配色', async ({ page }) => {
-    const palette = await page.evaluate(() => ({
-      dark: document.documentElement.classList.contains('dark'),
-      bodyBackground: getComputedStyle(document.body).backgroundColor
-    }))
+  test.describe('跟随 ZTools 的深浅色', () => {
+    test('深色：页面、卡片和配置面板都用深色，主按钮取宿主的深色主色并用深色文字', async ({ page }) => {
+      await installMockZTools(page, { isDark: true })
+      ocrPage = new OcrPage(page)
+      await ocrPage.goto()
 
-    expect(palette.dark).toBe(false)
-    expect(palette.bodyBackground).toBe('rgb(244, 244, 244)')
+      await expect(page.locator('html')).toHaveClass(/dark/)
+      await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(48, 49, 51)')
+      await expect(page.locator('body')).toHaveCSS('color', 'rgb(243, 244, 246)')
+      await expect(page.locator('.drop-area')).toHaveCSS('background-color', 'rgb(55, 65, 81)')
+      // 宿主的深色主色组（green → #34d399）；浅色按钮上用深色文字，不会出现白字发虚
+      await expect(page.locator('html')).toHaveCSS('--primary-color', '#34d399')
+
+      await ocrPage.openConfig()
+      await expect(page.locator('.config-panel')).toHaveCSS('background-color', 'rgb(55, 65, 81)')
+      await expect(page.locator('.config-card').first()).toHaveCSS('background-color', 'rgb(65, 75, 86)')
+      const save = page.locator('#saveConfigBtn')
+      await expect(save).toHaveCSS('background-color', 'rgb(52, 211, 153)')
+      await expect(save).toHaveCSS('color', 'rgb(31, 41, 55)')
+    })
+
+    test('浅色：保持原来的浅色配色，主按钮用浅色主色和白色文字', async ({ page }) => {
+      await installMockZTools(page, { isDark: false })
+      ocrPage = new OcrPage(page)
+      await ocrPage.goto()
+
+      await expect(page.locator('html')).not.toHaveClass(/dark/)
+      await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(244, 244, 244)')
+      await expect(page.locator('body')).toHaveCSS('color', 'rgb(51, 51, 51)')
+      await ocrPage.openConfig()
+      await expect(page.locator('.config-panel')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+      const save = page.locator('#saveConfigBtn')
+      await expect(save).toHaveCSS('background-color', 'rgb(5, 150, 105)')
+      await expect(save).toHaveCSS('color', 'rgb(255, 255, 255)')
+    })
+
+    test('宿主没有主题接口时，深浅色直接取系统设置', async ({ browser }) => {
+      const context = await browser.newContext({ colorScheme: 'dark', baseURL: test.info().project.use.baseURL })
+      const page = await context.newPage()
+      await installMicrosoftMockZTools(page)
+      await new OcrPage(page).goto()
+      await expect(page.locator('html')).toHaveClass(/dark/)
+      await context.close()
+    })
   })
 
   test('主界面的“配置”入口直接打开配置页', async () => {

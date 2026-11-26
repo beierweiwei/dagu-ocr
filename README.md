@@ -9,6 +9,7 @@
 - 随手截了张图想裁剪、打马赛克 → 用「编辑图片」就地处理。
 - 截图里的字看不清，想变成可复制文本 → 截图后点「图片 OCR」。
 - 遇到一段英文/日文，想看懂 → 选中图片点「翻译」，或直接在输入框里粘贴文字翻译。
+- 截完图想直接放到服务器或固定文件夹 → 点「分享」，交给配套插件「大古快传」上传，目标路径自动复制好。
 
 ## 界面一览
 
@@ -53,26 +54,40 @@ OCR 和翻译各选一个「提供商」（Provider）即可，二选一：
 
 设置页没有预置密钥，打开后一目了然，照着下拉框和「如何设置提供商？」的提示操作即可。
 
+## 主题
+
+两个插件都跟随 ZTools 的深浅色与主题色（ZTools 的主题设置默认跟随系统）：深色下主页面、配置面板、截图工具条和大古快传的列表、配置页都是深色，按钮用 ZTools 的主题色；固定在屏幕上的图片窗口保持深色悬浮样式。
+
+## 开着 HDR 的显示器（Windows）
+
+显示器在 Windows 里开着 HDR 时，「截图」的框选这一步改用 ZTools 自带的截图（它在 HDR 下颜色正常），选好区域后回到本插件的标注界面，标注、OCR、翻译、固定、分享照常可用。普通显示器不受影响。这一步用的是自带截图，所以会把截图写进剪贴板。
+
 ## 关于密钥与历史记录
 
 - 偏好设置保存在 ZTools 的 `dbStorage`，密钥默认**只保存在本机**。
 - 只有手动开启「同步密钥」后，密钥才会写入会随备份同步的副本——请只在你信任的同步环境里开启。
 - 识别历史记录始终保存在本机，可从结果操作行右端或页面底部的「历史」入口展开查看、复制或清空。
 
+## 分享到大古快传
+
+截图和图片编辑的工具条上有一个「分享」按钮，点击后把当前图片交给独立插件[大古快传](./transfer/README.md)上传到本地目录或 SSH 服务器，回车即传，目标路径自动复制到剪贴板。大古截图自己不做上传，也不保存服务器配置；没有安装大古快传时会留在编辑界面并提示。大古快传的服务器可以填登录密码（不填就是免密登录），密码的保存与同步规则和本插件的密钥相同。
+
 ## 为开发者准备的信息
 
 ```bash
 npm install        # 安装依赖
 npm run dev        # 本地开发（Vite dev server）
+npm run dev:transfer   # 大古快传的本地开发服务器
 npm test           # 单元测试
 npm run test:e2e:chromium  # E2E 测试（使用系统 Chrome）
-npm run build      # 构建到 plugin/dist/
-npm run publish:plugin    # 发布插件
+npm run build      # 构建两个插件到各自的 dist/
+npm run publish:plugin    # 发布大古截图
+npm run publish:transfer  # 发布大古快传
 ```
 
 E2E 使用系统安装的 Chrome，可通过环境变量 `DAGU_OCR_PLAYWRIGHT_EXECUTABLE_PATH` 指定 Chrome 路径；默认检测常见 Windows 安装位置，不会额外下载浏览器。
 
-功能与使用上的行为约定见 [docs/requirements.md](./docs/requirements.md)。
+功能与使用上的行为约定见 [docs/requirements.md](./docs/requirements.md)，大古快传见 [docs/requirements-transfer.md](./docs/requirements-transfer.md)。
 
 ## 许可
 

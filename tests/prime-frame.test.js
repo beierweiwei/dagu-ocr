@@ -30,6 +30,13 @@ function fakeWin({ capture } = {}) {
 }
 
 const DISPLAY = { id: 1, bounds: { x: 0, y: 0, width: 100, height: 50 }, scaleFactor: 1 };
+// 与宿主返回的显示器对象字段一致：Windows 开启 HDR 时 Chromium 报 10 位色深、scRGB 色彩空间。
+const HDR_DISPLAY = {
+  ...DISPLAY,
+  colorDepth: 30,
+  depthPerComponent: 10,
+  colorSpace: '{primaries:BT2020, transfer:scRGB linear (80 nit white), matrix:RGB, range:FULL}'
+};
 
 describe('createPrimeKey', () => {
   it('每次生成不同的预抓帧键', () => {
@@ -78,6 +85,19 @@ describe('primeCaptureFrame', () => {
 
     expect(JSON.parse(win.localStorage.getItem(key))).toEqual({ failed: true });
     expect(warn).toHaveBeenCalled();
+  });
+
+  it('HDR 显示器不抓桌面帧，写入失败标记交给系统截图', async () => {
+    const win = fakeWin();
+    win.navigator = { platform: 'Win32' };
+    win.ztools.desktopCaptureSources = vi.fn();
+    const key = createPrimeKey();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(primeCaptureFrame({ win, display: HDR_DISPLAY, key, delayMs: 0 })).resolves.toBeNull();
+
+    expect(win.ztools.desktopCaptureSources).not.toHaveBeenCalled();
+    expect(JSON.parse(win.localStorage.getItem(key))).toEqual({ failed: true });
   });
 
   it('写入超限时通知覆盖层自行采集', async () => {
