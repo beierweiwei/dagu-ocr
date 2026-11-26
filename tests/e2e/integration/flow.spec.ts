@@ -388,6 +388,9 @@ test.describe('HDR 显示器的截图流程', () => {
       const windowUrls: string[] = []
       const messages: any[] = []
       ;(window as any).__hdrFlow = { calls, windowUrls, messages, imageUrl }
+      // 宿主收起插件时派发 PluginOut（真实环境里 Esc 常被宿主主进程截获「返回搜索页面」）。
+      ;(window as any).__hdrFlow.pluginOut = () => { pluginOutCallbacks.forEach((cb) => cb()) }
+      const pluginOutCallbacks: Array<() => void> = []
       Object.defineProperty(navigator, 'userAgentData', { value: { platform }, configurable: true })
       localStorage.setItem('dagu-ocr.preferences', JSON.stringify({
         ocrProviderId: 'ztools:mock-ocr',
@@ -406,6 +409,7 @@ test.describe('HDR 显示器的截图流程', () => {
         copyText: () => true,
         hideMainWindow: () => {},
         showMainWindow: () => { calls.push('showMainWindow') },
+        onPluginOut: (callback: () => void) => { pluginOutCallbacks.push(callback) },
         getCursorScreenPoint: () => ({ x: 640, y: 360 }),
         screenToDipPoint: (point: any) => point,
         getDisplayNearestPoint: () => display,
@@ -528,5 +532,26 @@ test.describe('HDR 显示器的截图流程', () => {
     await expect.poll(async () => (await flow(page)).calls).toEqual(['createBrowserWindow', 'desktopCaptureSources'])
     const windowUrls: string[] = (await flow(page)).windowUrls
     expect(windowUrls[0]).toContain('mode=screen')
+  })
+
+  // 真实宿主里截图期间按 Esc，宿主主进程会截获它「返回搜索页面」并派发 PluginOut，
+  // 键盘事件到不了覆盖层——覆盖层必须跟着插件一起退，否则全屏冻结画面悬在屏幕上。
+  test('宿主收起插件时覆盖层跟随关闭，分享待确认时不强关', async ({ page }) => {
+    await installCaptureHost(page, { platform: 'Windows', display: SDR_DISPLAY })
+
+    await enterScreenshot(page)
+
+    // 冻结画面覆盖层已创建，触发宿主的 PluginOut（模拟 Esc 被宿主截获）
+    await expect.poll(async () => (await flow(page)).calls).toContain('createBrowserWindow')
+    await page.evaluate(() => (window as any).__hdrFlow.pluginOut())
+    await expect.poll(async () => (await flow(page)).calls).toContain('close')
+
+    // 分享场景：有待确认的交接时，onPluginOut 只写确认标记，不强制关覆盖层（它自己会收尾）
+    const closeCountBefore = ((await flow(page)).calls as string[]).filter((call) => call === 'close').length
+    await page.evaluate(() => localStorage.setItem('dagu-ocr-share-pending', 'nonce-e2e'))
+    await page.evaluate(() => (window as any).__hdrFlow.pluginOut())
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('dagu-ocr-share-ack'))).toBe('nonce-e2e')
+    const calls: string[] = (await flow(page)).calls
+    expect(calls.filter((call) => call === 'close')).toHaveLength(closeCountBefore)
   })
 })

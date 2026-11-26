@@ -503,7 +503,13 @@ if (win?.ztools && typeof win.ztools.onPluginEnter === 'function') {
 // 宿主的跳转接口找不到目标时也返回成功，覆盖层要靠这次退出才能确认对方确实接手了。
 const lifecycleHost = win?.ztools || win?.utools;
 if (typeof lifecycleHost?.onPluginOut === 'function') {
-  lifecycleHost.onPluginOut(() => acknowledgeHandoff(window.localStorage));
+  lifecycleHost.onPluginOut(() => {
+    // 宿主收起插件时（例如截图期间按 Esc，宿主主进程截获「返回搜索页面」），主视图收到 PluginOut，
+    // 但全屏冻结画面是独立子窗口，不会自己退出——不关的话它悬在屏幕上，看起来像「按 Esc 没反应」。
+    // 分享场景例外：acknowledgeHandoff 写下确认标记后，覆盖层按自己的节奏收尾关闭。
+    const acknowledged = acknowledgeHandoff(window.localStorage);
+    if (!acknowledged) closeOverlayWindow();
+  });
 }
 
 window.addEventListener('message', (event) => {
