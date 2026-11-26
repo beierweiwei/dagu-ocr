@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDraft, isDirty, moveTarget, newTargetForm, removeTarget, upsertTarget } from '../../transfer/src/setup/settings-draft.js';
+import { composeTargetInput, createDraft, isDirty, moveTarget, newTargetForm, removeTarget, splitTargetForForm, upsertTarget } from '../../transfer/src/setup/settings-draft.js';
 import { CONFIG_WITH_PASSWORD, TARGETS } from './fakes.js';
 
 const OFFICE = TARGETS.find((target) => target.id === 't-office');
@@ -73,6 +73,74 @@ describe('配置页的草稿', () => {
     const form = { ...newTargetForm('ssh'), name: '服务器', target: 'root@h', remoteDir: '/srv' };
     expect(upsertTarget(createDraft({ targets: [] }), { ...form, password: 'a\nb' }).errors.password).toBe('密码不能包含换行或控制字符');
     expect(upsertTarget(createDraft({ targets: [] }), { ...form, password: ' p@ss word&% "引号" ' }).errors).toEqual({});
+  });
+
+  it('用户名与主机互拆：编辑带账号的目标时用户名回填输入框，别名与裸主机不动', () => {
+    expect(splitTargetForForm('root@10.0.0.5')).toEqual({ username: 'root', host: '10.0.0.5' });
+    expect(splitTargetForForm('my-alias')).toEqual({ username: '', host: 'my-alias' });
+    expect(splitTargetForForm('10.0.0.5')).toEqual({ username: '', host: '10.0.0.5' });
+    // 拆不出的畸形（@ 开头、尾随 @）原样交给主机框，由目标校验去报错
+    expect(splitTargetForForm('@host')).toEqual({ username: '', host: '@host' });
+    expect(splitTargetForForm('user@')).toEqual({ username: '', host: 'user@' });
+    expect(splitTargetForForm('')).toEqual({ username: '', host: '' });
+  });
+
+  it('拼装最终目标：用户名填了以它为准并替换主机框里的账号前缀；留空时主机框原样', () => {
+    expect(composeTargetInput('admin', '10.0.0.5')).toBe('admin@10.0.0.5');
+    // 主机框里已带 user@ 前缀：以用户名框为准替换
+    expect(composeTargetInput('admin', 'root@10.0.0.5')).toBe('admin@10.0.0.5');
+    expect(composeTargetInput('', 'root@10.0.0.5')).toBe('root@10.0.0.5');
+    expect(composeTargetInput('', 'my-alias')).toBe('my-alias');
+    expect(composeTargetInput('  admin  ', ' 10.0.0.5 ')).toBe('admin@10.0.0.5');
+  });
+
+  it('添加目标：用户名单独填写时存进 target 的是拼好的 user@host，主机框只填主机', () => {
+    const { draft, errors } = upsertTarget(createDraft({ targets: [] }), {
+      ...newTargetForm('ssh'),
+      name: '实验室',
+      username: 'root',
+      target: '10.0.0.5',
+      remoteDir: '/srv/share'
+    });
+    expect(errors).toEqual({});
+    expect(draft.targets[0]).toMatchObject({ name: '实验室', target: 'root@10.0.0.5', remoteDir: '/srv/share' });
+    // 用户名是表单专用的输入位，不进存储
+    expect(draft.targets[0]).not.toHaveProperty('username');
+  });
+
+  it('用户名填了才校验：不能有空白、@ 或冒号；留空不报错', () => {
+    const form = { ...newTargetForm('ssh'), name: '服务器', target: '10.0.0.5', remoteDir: '/srv' };
+    expect(upsertTarget(createDraft({ targets: [] }), { ...form, username: 'a b' }).errors.username).toBe('用户名不能包含空格、@ 或冒号');
+    expect(upsertTarget(createDraft({ targets: [] }), { ...form, username: 'a@b' }).errors.username).toBe('用户名不能包含空格、@ 或冒号');
+    expect(upsertTarget(createDraft({ targets: [] }), { ...form, username: 'a:b' }).errors.username).toBe('用户名不能包含空格、@ 或冒号');
+    expect(upsertTarget(createDraft({ targets: [] }), { ...form, username: 'a\nb' }).errors.username).toBe('用户名不能包含空格、@ 或冒号');
+    expect(upsertTarget(createDraft({ targets: [] }), { ...form, username: '' }).errors).toEqual({});
+    // 校验不通过时草稿原样不动
+    const before = createDraft({ targets: [] });
+    expect(upsertTarget(before, { ...form, username: 'a b' }).draft).toBe(before);
+  });
+
+  it('用户名替换主机框里的账号前缀后，最终目标仍要过目标校验', () => {
+    // 主机框以 @ 结尾（拆不出主机）：拼出来的 admin@ 不合法，报在 SSH 目标上
+    const form = { ...newTargetForm('ssh'), name: '服务器', username: 'admin', target: 'user@', remoteDir: '/srv' };
+    expect(upsertTarget(createDraft({ targets: [] }), form).errors.target).toBe('只能填 user@host 或 ~/.ssh/config 中的别名');
+  });
+
+  it('编辑带账号的目标：用户名回填输入框，改了用户名保存后 target 被替换', () => {
+    const before = createDraft({ targets: [{ id: 't-1', name: '实验室', type: 'ssh', target: 'root@10.0.0.5', remoteDir: '/srv' }] });
+    const original = before.targets[0];
+    // 模拟表单回填：splitTargetForForm 给出输入框初值
+    const { username, host } = splitTargetForForm(original.target);
+    expect(username).toBe('root');
+    const form = { ...original, username, target: host };
+    const { draft, errors } = upsertTarget(before, { ...form, username: 'admin' });
+    expect(errors).toEqual({});
+    expect(draft.targets[0].target).toBe('admin@10.0.0.5');
+    expect(draft.targets[0].id).toBe('t-1');
+    // 清空用户名保存：主机框只剩主机，target 变成裸主机（照常可用，走 ~/.ssh/config 或默认账号）
+    const cleared = upsertTarget(before, { ...form, username: '' });
+    expect(cleared.errors).toEqual({});
+    expect(cleared.draft.targets[0].target).toBe('10.0.0.5');
   });
 
   it('删除目标、上下移动目标', () => {

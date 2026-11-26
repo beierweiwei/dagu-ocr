@@ -123,6 +123,71 @@ test.describe('大古快传 · 快传配置', () => {
     expect(saved.targets[0].id).toMatch(/^t-[a-z0-9]{10}$/)
   })
 
+  test('用户名输入框：单独填写账号拼进目标；非法输入逐项提示；留空时目标框原样可用', async ({ page }) => {
+    const transfer = await open(page, { config: EMPTY })
+
+    await page.getByRole('button', { name: '添加 SSH 服务器' }).click()
+    await expect(form(page).locator('[data-field="username"]')).toBeVisible()
+
+    // 用户名非法：逐项提示，与其它字段并列
+    await form(page).locator('[data-field="name"]').fill('公司服务器')
+    await form(page).locator('[data-field="username"]').fill('a b@c:d')
+    await form(page).locator('[data-field="remote-dir"]').fill('/srv/share')
+    await form(page).getByRole('button', { name: '添加' }).click()
+    await expect(form(page).locator('.field-error')).toHaveText(['用户名不能包含空格、@ 或冒号'])
+
+    // 用户名 + 主机：存进目标的是拼好的 user@host，用户名本身不进存储
+    await form(page).locator('[data-field="username"]').fill('wjj')
+    await form(page).locator('[data-field="target"]').fill('office.example.com')
+    await form(page).getByRole('button', { name: '添加' }).click()
+    await expect(form(page)).toHaveCount(0)
+    await expect(page.locator('.target-item')).toContainText('wjj@office.example.com:/srv/share')
+
+    // 用户名替换主机框里已带的账号前缀
+    await page.getByRole('button', { name: '添加 SSH 服务器' }).click()
+    await form(page).locator('[data-field="name"]').fill('备份服务器')
+    await form(page).locator('[data-field="username"]').fill('admin')
+    await form(page).locator('[data-field="target"]').fill('root@backup.example.com')
+    await form(page).locator('[data-field="remote-dir"]').fill('/srv/backup')
+    await form(page).getByRole('button', { name: '添加' }).click()
+    await expect(page.locator('.target-item').nth(1)).toContainText('admin@backup.example.com:/srv/backup')
+
+    await saveButton(page).click()
+    await expect(status(page)).toHaveText('已保存')
+    const saved = await transfer.lastSavedConfig()
+    expect(saved.targets[0]).toMatchObject({ name: '公司服务器', type: 'ssh', target: 'wjj@office.example.com' })
+    expect(saved.targets[1]).toMatchObject({ name: '备份服务器', target: 'admin@backup.example.com' })
+    expect(JSON.stringify(saved.targets)).not.toContain('"username"')
+  })
+
+  test('SSH 表单字段顺序：连接必需信息在上（主机、端口、远端目录），可选凭证在下（用户名、密码）', async ({ page }) => {
+    await open(page, { config: EMPTY })
+    await page.getByRole('button', { name: '添加 SSH 服务器' }).click()
+    const order = await form(page).locator('[data-field]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-field')))
+    expect(order).toEqual(['name', 'target', 'port', 'remote-dir', 'username', 'password'])
+  })
+
+  test('编辑表单在被编辑行下方展开；行移动时表单跟随，删除被编辑行时表单关闭', async ({ page }) => {
+    const transfer = await open(page, { config: CONFIG })
+
+    await page.locator('.target-item').nth(1).getByRole('button', { name: '编辑' }).click()
+    // 表单紧贴在被编辑行（t-office）的正下方
+    await expect(page.locator('li[data-target-id="t-office"] + .target-edit-slot form')).toBeVisible()
+    await expect(page.locator('.target-edit-slot form [data-field="name"]')).toHaveValue('公司服务器')
+
+    // 上移被编辑行：表单跟着行走，仍然在它正下方
+    await page.locator('.target-item').nth(1).getByRole('button', { name: '上移' }).click()
+    await expect(page.locator('.target-item').nth(0)).toHaveAttribute('data-target-id', 't-office')
+    await expect(page.locator('li[data-target-id="t-office"] + .target-edit-slot form')).toBeVisible()
+
+    // 删除被编辑行：表单跟着关闭
+    await page.locator('.target-item').nth(0).getByRole('button', { name: '删除' }).click()
+    await expect(page.locator('.target-edit-slot')).toHaveCount(0)
+    await saveButton(page).click()
+    const saved = await transfer.lastSavedConfig()
+    expect(saved.targets.map((target: { id: string }) => target.id)).toEqual([LOCAL_TARGET.id])
+  })
+
   test('填写登录密码：密码单独存在本机，不进偏好文档；列表只标出登录方式', async ({ page }) => {
     const transfer = await open(page, { config: EMPTY })
 
@@ -256,7 +321,9 @@ test.describe('大古快传 · 快传配置', () => {
 
     await page.locator('.target-item').nth(1).getByRole('button', { name: '编辑' }).click()
     await expect(form(page).locator('[data-field="name"]')).toHaveValue('公司服务器')
-    await expect(form(page).locator('[data-field="target"]')).toHaveValue('wjj@office.example.com')
+    // 存储里的 user@host 拆开回填：账号进用户名框，主机框只剩主机；不改动时拼回去还是原值
+    await expect(form(page).locator('[data-field="username"]')).toHaveValue('wjj')
+    await expect(form(page).locator('[data-field="target"]')).toHaveValue('office.example.com')
     await expect(form(page).locator('[data-field="port"]')).toHaveValue('2222')
     await expect(form(page).locator('[data-field="remote-dir"]')).toHaveValue('/srv/share')
 

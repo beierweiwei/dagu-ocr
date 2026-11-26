@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from 'vue';
 import { targetAuthLabel, targetDestination } from '../core/targets.js';
 import { iconMarkup } from '../ui/icons.js';
-import { createDraft, isDirty, moveTarget, newTargetForm, removeTarget, upsertTarget } from './settings-draft.js';
+import TargetForm from './TargetForm.vue';
+import { createDraft, isDirty, moveTarget, newTargetForm, removeTarget, splitTargetForForm, upsertTarget } from './settings-draft.js';
 
 const props = defineProps({
   host: { type: Object, default: null },
@@ -25,7 +26,6 @@ const errors = ref({});
 const notice = ref('');
 const loadFailed = ref(false);
 const saving = ref(false);
-const showPassword = ref(false);
 const loaded = ref(false);
 
 const dirty = computed(() => isDirty(draft.value, saved.value));
@@ -51,8 +51,12 @@ onMounted(async () => {
 
 function openForm(target, isEditing) {
   errors.value = {};
-  showPassword.value = false;
-  form.value = { ...newTargetForm(target.type), ...target, password: target.password || '' };
+  const formValue = { ...newTargetForm(target.type), ...target, password: target.password || '' };
+  // 存储里的 user@host 拆开回填：账号进独立的用户名输入框，主机框只留主机部分，保存时再拼回去。
+  const { username, host } = splitTargetForForm(formValue.target);
+  formValue.username = username;
+  formValue.target = host;
+  form.value = formValue;
   editing.value = isEditing;
 }
 
@@ -140,67 +144,21 @@ const close = () => props.host?.outPlugin?.(false);
             </span>
           </div>
 
-          <form v-if="form" class="form-grid target-form" novalidate @submit.prevent="submitForm">
-            <label class="field" :class="{ 'full-field': form.type === 'ssh' }">
-              <span>名称</span>
-              <input v-model="form.name" data-field="name" />
-              <small v-if="errors.name" class="field-error">{{ errors.name }}</small>
-            </label>
-
-            <template v-if="form.type === 'local'">
-              <label class="field full-field">
-                <span>本地目录</span>
-                <span class="field-control">
-                  <input v-model="form.dir" data-field="dir" />
-                  <button type="button" class="secondary-button" @click="pickDirectory('dir')">浏览…</button>
-                </span>
-                <small v-if="errors.dir" class="field-error">{{ errors.dir }}</small>
-              </label>
-            </template>
-
-            <template v-else>
-              <label class="field">
-                <span>SSH 目标</span>
-                <input v-model="form.target" data-field="target" placeholder="账号@主机，或 ~/.ssh/config 里的别名" />
-                <small v-if="errors.target" class="field-error">{{ errors.target }}</small>
-              </label>
-              <label class="field">
-                <span>端口</span>
-                <input v-model="form.port" data-field="port" placeholder="留空用 ~/.ssh/config 或 22" />
-                <small v-if="errors.port" class="field-error">{{ errors.port }}</small>
-              </label>
-              <label class="field full-field">
-                <span>远端目录</span>
-                <input v-model="form.remoteDir" data-field="remote-dir" placeholder="/绝对路径" />
-                <small v-if="errors.remoteDir" class="field-error">{{ errors.remoteDir }}</small>
-              </label>
-              <label class="field full-field">
-                <span>登录密码（可选）</span>
-                <span class="field-control">
-                  <input
-                    v-model="form.password"
-                    data-field="password"
-                    :type="showPassword ? 'text' : 'password'"
-                    autocomplete="new-password"
-                    placeholder="留空则用密钥免密登录"
-                  />
-                  <button type="button" class="text-button" :aria-pressed="showPassword" @click="showPassword = !showPassword">
-                    {{ showPassword ? '隐藏' : '显示' }}
-                  </button>
-                </span>
-                <small v-if="errors.password" class="field-error">{{ errors.password }}</small>
-              </label>
-            </template>
-
-            <div class="form-actions">
-              <button type="submit" class="primary-button">{{ editing ? '更新' : '添加' }}</button>
-              <button type="button" class="secondary-button" @click="cancelForm">取消</button>
-            </div>
-          </form>
+          <!-- 添加新目标：表单保持在列表上方；编辑已有目标：表单在被编辑行下方展开（见列表内）。 -->
+          <TargetForm
+            v-if="form && !editing"
+            :form="form"
+            :errors="errors"
+            :editing="editing"
+            @submit="submitForm"
+            @cancel="cancelForm"
+            @pick-directory="pickDirectory"
+          />
 
           <p v-if="loaded && !loadFailed && !draft.targets.length" class="setup-empty">还没有上传目标。添加一个本地目录或 SSH 服务器。</p>
-          <ul v-else-if="!loadFailed" class="target-list">
-            <li v-for="(target, index) in draft.targets" :key="target.id" class="target-item" :data-target-id="target.id">
+          <ul v-else-if="!loadFailed" class="target-list" :class="{ 'target-list-editing': form && editing }">
+            <template v-for="(target, index) in draft.targets" :key="target.id">
+              <li class="target-item" :data-target-id="target.id">
               <span class="target-icon" v-html="iconMarkup(target.type === 'ssh' ? 'server' : 'folder')"></span>
               <span class="target-main">
                 <span class="target-name">
@@ -215,7 +173,20 @@ const close = () => props.host?.outPlugin?.(false);
                 <button type="button" class="tool-btn" title="编辑" aria-label="编辑" @click="startEdit(target)" v-html="iconMarkup('edit')"></button>
                 <button type="button" class="tool-btn danger" title="删除" aria-label="删除" @click="dropTarget(target.id)" v-html="iconMarkup('trash')"></button>
               </span>
-            </li>
+              </li>
+              <!-- 编辑表单在被编辑行正下方展开；被编辑行移动时表单跟着走，删除时表单关闭。 -->
+              <li v-if="form && editing && form.id === target.id" class="target-edit-slot">
+                <TargetForm
+                  :form="form"
+                  :errors="errors"
+                  editing
+                  inline
+                  @submit="submitForm"
+                  @cancel="cancelForm"
+                  @pick-directory="pickDirectory"
+                />
+              </li>
+            </template>
           </ul>
         </section>
 

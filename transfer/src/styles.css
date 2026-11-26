@@ -60,7 +60,14 @@ svg { display: block; width: 16px; height: 16px; }
 .form-grid .field-error { color: var(--danger-color); font-size: 11px; }
 .form-actions { grid-column: 1 / -1; display: flex; gap: 8px; justify-content: flex-end; }
 
+/* 编辑表单在被编辑行下方展开：缩进对齐行内容，边框弱化成从属观感。 */
+.target-edit-slot { list-style: none; }
+.target-form-inline { margin: -2px 0 0 0; padding: 10px; padding-left: 22px; }
+.target-form-inline .form-actions { justify-content: flex-end; }
+
 .target-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+/* 行内展开编辑表单时放开列表限高，让表单完整可见。 */
+.target-list-editing { max-height: none; overflow-y: visible; }
 .target-item {
   display: flex; align-items: center; gap: 12px;
   padding: 8px 10px;
