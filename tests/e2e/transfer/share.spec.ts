@@ -218,6 +218,24 @@ test.describe('大古快传 · 分享列表', () => {
     await transfer.expectCallCount('removeSubInput', 2)
   })
 
+
+  test('从分享列表进「打开配置」：窗口高度恢复到配置页需要的固定高度（1.1.1 回归）', async ({ page }) => {
+    await page.addInitScript(installTransferStub(), { config: { ...CONFIG, lastUsedId: SSH_TARGET.id }, scp: [AUTH_FAILED] })
+    const transfer = new TransferPage(page)
+    await transfer.goto()
+    await transfer.enter(SHARE_ACTION)
+
+    // 列表按内容动态调高（不超过宿主上限 541）；高度经过两帧 rAF 才设置，用 poll 等待
+    await expect.poll(async () => (await transfer.calls('setExpendHeight')).at(-1)?.args[0]).toBeGreaterThan(100)
+    expect((await transfer.calls('setExpendHeight')).at(-1)?.args[0]).toBeLessThanOrEqual(541)
+
+    // 上传失败后窗口保留，行里有「打开配置」：点它进配置页，高度必须恢复到 600，不能停在列表高度导致内容被截断
+    await page.keyboard.press('Enter')
+    await expect(transfer.status).toContainText('上传失败')
+    await transfer.rows.filter({ hasText: '打开配置' }).click()
+    await expect(page.locator('.config-header h2')).toHaveText('快传配置')
+    expect((await transfer.calls('setExpendHeight')).at(-1)?.args[0]).toBe(600)
+  })
   test('还没有任何目标：只有配置入口，回车进入配置', async ({ page }) => {
     await page.addInitScript(installTransferStub(), { config: { targets: [], downloadDir: '', lastUsedId: '' } })
     const transfer = new TransferPage(page)
