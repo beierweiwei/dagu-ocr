@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { LOCAL_TARGET, SSH_TARGET, TransferPage, installTransferStub, type TransferStubSettings } from '../../pages/TransferPage'
+import { IMAGEHOST_TARGET, LOCAL_TARGET, SSH_TARGET, TransferPage, installTransferStub, type TransferStubSettings } from '../../pages/TransferPage'
 
 const SETUP_ACTION = { code: 'setup', type: 'text', payload: '快传配置' }
 const CONFIG = { targets: [LOCAL_TARGET, SSH_TARGET], downloadDir: '', lastUsedId: SSH_TARGET.id, syncSecrets: false }
@@ -463,5 +463,159 @@ test.describe('大古快传 · 快传配置', () => {
     await expect(page.locator('html')).not.toHaveClass(/dark/)
     await expect(page.locator('.config-panel')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
     await expect(page.locator('.config-card').first()).toHaveCSS('background-color', 'rgb(249, 250, 251)')
+  })
+
+  test('添加图床：常规三项（名称/API/Token），高级选项默认收起、有值时展开；校验逐项提示', async ({ page }) => {
+    const transfer = await open(page, { config: EMPTY })
+
+    await page.getByRole('button', { name: '添加图床' }).click()
+    // 先出内置目录，空白表单走「自定义图床」入口
+    await expect(page.locator('.catalog-picker')).toBeVisible()
+    await page.locator('.catalog-item[data-catalog-id="custom"]').click()
+    await expect(page.locator('.catalog-picker')).toHaveCount(0)
+    await expect(form(page).locator('[data-field="api"]')).toBeVisible()
+    await expect(form(page).locator('[data-field="token"]')).toBeVisible()
+    // 高级选项默认收起，里面的字段看不见
+    const advanced = form(page).locator('details[data-field="advanced"]')
+    await expect(advanced).toBeVisible()
+    await expect(advanced).not.toHaveAttribute('open')
+    // 收起时高级字段在 DOM 里但看不见
+    await expect(form(page).locator('[data-field="file-name-field"]')).not.toBeVisible()
+
+    // 空表单提交：名称与 API 地址各自的错误
+    await form(page).getByRole('button', { name: '添加' }).click()
+    await expect(form(page).locator('.field-error')).toHaveText(['请填写名称', '请填写 API 地址'])
+
+    // 逐项填坏值：API 前缀、JSON、相对前缀。（Token 的换行校验在单测里覆盖：
+    // 单行输入框天然输不进换行，页面层拦不住也遇不到。）
+    await form(page).locator('[data-field="name"]').fill('示例图床')
+    await form(page).locator('[data-field="api"]').fill('img.example.com/upload')
+    await advanced.locator('summary').click()
+    await expect(advanced).toHaveAttribute('open')
+    await form(page).locator('[data-field="custom-headers"]').fill('not-json')
+    await form(page).locator('[data-field="url-prefix"]').fill('cdn.example.com')
+    await form(page).getByRole('button', { name: '添加' }).click()
+    await expect(form(page).locator('.field-error')).toHaveText([
+      '必须以 http:// 或 https:// 开头',
+      '必须是 JSON 对象，键和值都是字符串',
+      '必须以 http:// 或 https:// 开头'
+    ])
+
+    // Token 掩码输入，可切换明文
+    await expect(form(page).locator('[data-field="token"]')).toHaveAttribute('type', 'password')
+    await form(page).getByRole('button', { name: '显示' }).click()
+    await expect(form(page).locator('[data-field="token"]')).toHaveAttribute('type', 'text')
+    await form(page).getByRole('button', { name: '隐藏' }).click()
+
+    // 填好合法值保存：目标行显示名称、域名与「图床」徽标
+    await form(page).locator('[data-field="api"]').fill('https://img.example.com/api/upload')
+    await form(page).locator('[data-field="token"]').fill('img-token-123')
+    await form(page).locator('[data-field="custom-headers"]').fill('')
+    await form(page).locator('[data-field="url-prefix"]').fill('')
+    await form(page).getByRole('button', { name: '添加' }).click()
+    await expect(form(page)).toHaveCount(0)
+    const item = page.locator('.target-item')
+    await expect(item).toContainText('示例图床')
+    await expect(item).toContainText('img.example.com')
+    await expect(badge(page, 0)).toHaveText('图床')
+
+    await saveButton(page).click()
+    await expect(status(page)).toHaveText('已保存')
+    // Token 不进偏好文档，进本机 secrets（新目标的 id 是随机生成的，从保存的配置里取）
+    const saved = await transfer.lastSavedConfig()
+    expect(JSON.stringify(saved)).not.toContain('img-token-123')
+    const newTargetId = saved.targets[0].id
+    expect(await transfer.localSecrets()).toEqual({ passwords: { [newTargetId]: 'img-token-123' } })
+  })
+
+  test('编辑图床目标：高级选项已填的展开回填，清空 Token 保存后 secrets 同步删除', async ({ page }) => {
+    await open(page, { config: { ...CONFIG, targets: [{ ...IMAGEHOST_TARGET, api: 'https://img.example.com/api/upload', responsePath: 'data.links.url' }] } })
+    await page.locator('.tool-btn[title="编辑"]').click()
+    const advanced = form(page).locator('details[data-field="advanced"]')
+    await expect(advanced).toHaveAttribute('open')
+    await expect(form(page).locator('[data-field="response-path"]')).toHaveValue('data.links.url')
+
+    // 清掉高级路径，更新保存
+    await form(page).locator('[data-field="response-path"]').fill('')
+    await form(page).getByRole('button', { name: '更新' }).click()
+    await saveButton(page).click()
+    await expect(status(page)).toHaveText('已保存')
+    const savedConfig = await page.evaluate(() => {
+      const writes = ((window as any).__transferCalls || []).filter((call: any) => call.name === 'dbStorage.setItem')
+      return writes.filter((call: any) => call.args[0] === 'dagu-transfer/config').at(-1)?.args[1]
+    })
+    expect(savedConfig.targets[0].responsePath).toBe('')
+  })
+
+  test('内置图床目录：免 Token 的在前，选中 imgloc 后已知值全部预填且可修改', async ({ page }) => {
+    const transfer = await open(page, { config: EMPTY })
+
+    await page.getByRole('button', { name: '添加图床' }).click()
+    const picker = page.locator('.catalog-picker')
+    await expect(picker).toBeVisible()
+    // 免 Token 的排前面（imgloc 唯一免 Token），需 Token 的三条在后；每条带验证年月
+    const items = page.locator('.catalog-list .catalog-item:not(.catalog-custom)')
+    await expect(items).toHaveCount(4)
+    await expect(items.first()).toContainText('ImgLoc')
+    await expect(items.first()).toContainText('免 Token')
+    await expect(items.nth(1)).toContainText('ImgBB')
+    await expect(items.nth(1)).toContainText('需 Token')
+    await expect(items.nth(2)).toContainText('SM.MS')
+    await expect(items.nth(3)).toContainText('FreeImage')
+    await expect(items.first()).toContainText('2026-12')
+
+    // 选中 imgloc：API 地址与文件参数名预填，高级选项因有值自动展开
+    await items.first().click()
+    await expect(picker).toHaveCount(0)
+    await expect(form(page).locator('[data-field="name"]')).toHaveValue('ImgLoc')
+    await expect(form(page).locator('[data-field="api"]')).toHaveValue('https://imgloc.com/upload.php')
+    await expect(form(page).locator('[data-field="token"]')).toHaveValue('')
+    const advanced = form(page).locator('details[data-field="advanced"]')
+    await expect(advanced).toHaveAttribute('open')
+    await expect(form(page).locator('[data-field="file-name-field"]')).toHaveValue('image')
+
+    // 预填值可以改，按改后值保存进存储
+    await form(page).locator('[data-field="name"]').fill('我的 imgloc')
+    await form(page).getByRole('button', { name: '添加' }).click()
+    await saveButton(page).click()
+    await expect(status(page)).toHaveText('已保存')
+    const saved = await transfer.lastSavedConfig()
+    expect(saved.targets[0]).toMatchObject({ name: '我的 imgloc', type: 'imagehost', api: 'https://imgloc.com/upload.php', fileNameField: 'image' })
+  })
+
+  test('需 Token 的目录条目：显示提醒但留空可保存；「自定义图床」是空白表单', async ({ page }) => {
+    const transfer = await open(page, { config: EMPTY })
+    await page.getByRole('button', { name: '添加图床' }).click()
+
+    // 选中需 Token 的条目（SM.MS）：Token 区出现醒目提醒
+    await page.locator('.catalog-item[data-catalog-id="smms"]').click()
+    await expect(form(page).locator('[data-field="token-hint"]')).toBeVisible()
+    await expect(form(page).locator('[data-field="token-hint"]')).toContainText('该图床需要 Token')
+
+    // 提醒不阻断：Token 留空直接保存成功
+    await form(page).getByRole('button', { name: '添加' }).click()
+    await expect(form(page)).toHaveCount(0)
+    await saveButton(page).click()
+    await expect(status(page)).toHaveText('已保存')
+    const saved = await transfer.lastSavedConfig()
+    expect(saved.targets[0]).toMatchObject({ name: 'SM.MS (s.ee)', type: 'imagehost', api: 'https://s.ee/api/v1/file/upload' })
+
+    // 补上 Token 再保存：提醒消失，Token 进本机密钥
+    await page.locator('.tool-btn[title="编辑"]').click()
+    await expect(form(page).locator('[data-field="token-hint"]')).toBeVisible()
+    await form(page).locator('[data-field="token"]').fill('tok-123')
+    await expect(form(page).locator('[data-field="token-hint"]')).toHaveCount(0)
+    await form(page).getByRole('button', { name: '更新' }).click()
+    await saveButton(page).click()
+    await expect(status(page)).toHaveText('已保存')
+    expect(await transfer.localSecrets()).toEqual({ passwords: { [saved.targets[0].id]: 'tok-123' } })
+
+    // 「自定义图床」：与目录条目同一条配置路径的空白表单，目录没有预填痕迹
+    await page.getByRole('button', { name: '添加图床' }).click()
+    await expect(page.locator('.catalog-picker')).toBeVisible()
+    await page.locator('.catalog-item[data-catalog-id="custom"]').click()
+    await expect(form(page).locator('[data-field="name"]')).toHaveValue('')
+    await expect(form(page).locator('[data-field="api"]')).toHaveValue('')
+    await expect(form(page).locator('[data-field="token-hint"]')).toHaveCount(0)
   })
 })

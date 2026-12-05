@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
+import { startFakeImageHost, type ImageHostServer } from '../../fixtures/image-host'
 import {
   AUTH_FAILED,
+  IMAGEHOST_TARGET,
   LOCAL_TARGET,
   NAS_TARGET,
   PASSWORD_DENIED,
@@ -320,5 +322,147 @@ test.describe('大古快传 · 分享列表', () => {
     await expect(page.locator('html')).not.toHaveClass(/dark/)
     await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
     await expect(page.locator('body')).toHaveCSS('color', 'rgb(51, 51, 51)')
+  })
+})
+
+test.describe('大古快传 · 分享到图床', () => {
+  let imageHost: ImageHostServer
+
+  test.beforeAll(async () => {
+    imageHost = await startFakeImageHost()
+  })
+
+  test.afterAll(async () => {
+    await imageHost.close()
+  })
+
+  // 图床目标与本地目录、SSH 服务器混排在同一个列表里：徽标、域名、排序、过滤都一样。
+  // 假图床在 beforeAll 里才就绪，配置放到函数里按需组装。返回 stub settings 的形状 { config, secrets }：
+  // Token 与 SSH 密码同一套存储，config 里没有它，从本机 secrets 并回目标。
+  const settingsWithImageHost = () => ({
+    config: {
+      targets: [
+        LOCAL_TARGET,
+        { ...IMAGEHOST_TARGET, api: imageHost.url('/ok') },
+        SSH_TARGET,
+        NAS_TARGET
+      ],
+      downloadDir: '',
+      lastUsedId: IMAGEHOST_TARGET.id
+    },
+    secrets: { passwords: { [IMAGEHOST_TARGET.id]: 'img-token-123' } }
+  })
+
+  test('图床与其它目标混排：上次使用的排第一，行内带「图床」徽标与 API 域名', async ({ page }) => {
+    await page.addInitScript(installTransferStub(), { ...settingsWithImageHost() })
+    const transfer = new TransferPage(page)
+    await transfer.goto()
+    await transfer.enter(SHARE_ACTION)
+
+    await expect(transfer.rows).toHaveCount(4)
+    expect(await transfer.titles()).toEqual(['示例图床', '本地图片', '公司服务器', '家里的NAS'])
+    const badge = transfer.rows.first().locator('.row-badge')
+    await expect(badge).toHaveText('图床')
+    await expect(transfer.rows.first()).toContainText(new URL(imageHost.url('/ok')).host)
+    await transfer.search('图床')
+    expect(await transfer.titles()).toEqual(['示例图床'])
+  })
+
+  test('选中即上传：地址进剪贴板、通知「地址已复制」、窗口收起、记住上次使用', async ({ page }) => {
+    await page.addInitScript(installTransferStub(), { ...settingsWithImageHost() })
+    const transfer = new TransferPage(page)
+    await transfer.goto()
+    await transfer.enter(SHARE_ACTION)
+
+    await page.keyboard.press('Enter')
+    await expect(transfer.status).toContainText('正在上传到「示例图床」')
+    await transfer.expectCallCount('outPlugin', 1)
+
+    const request = (await transfer.calls('uploadImage'))[0].args[0]
+    expect(request.url).toBe(imageHost.url('/ok'))
+    expect(request.headers).toEqual({ Authorization: 'Bearer img-token-123' })
+    expect(request.fileField).toBe('file')
+    expect((await transfer.calls('copyText'))[0].args[0]).toBe('https://img.example.com/i/abc.png')
+    expect((await transfer.calls('showNotification'))[0].args[0]).toBe('已上传到「示例图床」，地址已复制')
+    expect((await transfer.calls('outPlugin'))[0].args[0]).toBe(false)
+    const saved = await transfer.lastSavedConfig()
+    expect(saved.lastUsedId).toBe(IMAGEHOST_TARGET.id)
+    expect(JSON.stringify(saved)).not.toContain('img-token-123')
+  })
+
+  test('高级选项按目标生效：自定义参数名与请求头随请求发出', async ({ page }) => {
+    await page.addInitScript(installTransferStub(), {
+      config: {
+        targets: [{ ...IMAGEHOST_TARGET, api: imageHost.url('/plain'), urlPrefix: 'https://cdn.example.com/img' }],
+        downloadDir: '',
+        lastUsedId: IMAGEHOST_TARGET.id
+      }
+    })
+    const transfer = new TransferPage(page)
+    await transfer.goto()
+    await transfer.enter(SHARE_ACTION)
+    await page.keyboard.press('Enter')
+    await transfer.expectCallCount('outPlugin', 1)
+    expect((await transfer.calls('copyText'))[0].args[0]).toBe('https://cdn.example.com/img/i/plain.png')
+  })
+
+  test('认证失败（401）：提示检查 Token，窗口保留，回车重试成功后收起', async ({ page }) => {
+    // /auth-then-ok 第一次 401，之后 200：重试还是同一个目标、同一个地址。
+    await page.addInitScript(installTransferStub(), {
+      config: {
+        targets: [{ ...IMAGEHOST_TARGET, api: imageHost.url('/auth-then-ok') }],
+        secrets: { passwords: { [IMAGEHOST_TARGET.id]: 'img-token-123' } },
+        downloadDir: '',
+        lastUsedId: IMAGEHOST_TARGET.id
+      }
+    })
+    const transfer = new TransferPage(page)
+    await transfer.goto()
+    await transfer.enter(SHARE_ACTION)
+
+    await page.keyboard.press('Enter')
+    await expect(transfer.status).toContainText('上传失败')
+    await expect(transfer.status).toContainText('图床认证失败：请检查 Token')
+    expect((await transfer.calls('outPlugin'))).toHaveLength(0)
+    expect((await transfer.calls('copyText'))).toHaveLength(0)
+    expect(await transfer.titles()).toEqual(['回车重试：上传到「示例图床」', '打开配置'])
+
+    await page.keyboard.press('Enter')
+    await transfer.expectCallCount('outPlugin', 1)
+    expect((await transfer.calls('copyText'))[0].args[0]).toBe('https://img.example.com/i/after-retry.png')
+    expect((await transfer.calls('showNotification'))[0].args[0]).toBe('已上传到「示例图床」，地址已复制')
+  })
+
+  test('返回里没有图片地址：提示可在高级里指定路径，窗口保留', async ({ page }) => {
+    await page.addInitScript(installTransferStub(), {
+      config: { targets: [{ ...IMAGEHOST_TARGET, api: imageHost.url('/no-address') }], downloadDir: '', lastUsedId: IMAGEHOST_TARGET.id }
+    })
+    const transfer = new TransferPage(page)
+    await transfer.goto()
+    await transfer.enter(SHARE_ACTION)
+
+    await page.keyboard.press('Enter')
+    await expect(transfer.status).toContainText('图床返回里没有识别到图片地址')
+    await expect(transfer.status).toContainText('可在高级里指定地址路径')
+    expect((await transfer.calls('outPlugin'))).toHaveLength(0)
+  })
+
+  test('网络失败：如实提示原因，回车重试后成功', async ({ page }) => {
+    await page.addInitScript(installTransferStub(), {
+      config: { targets: [{ ...IMAGEHOST_TARGET, api: imageHost.url('/flaky') }], downloadDir: '', lastUsedId: IMAGEHOST_TARGET.id }
+    })
+    const transfer = new TransferPage(page)
+    await transfer.goto()
+    await transfer.enter(SHARE_ACTION)
+
+    // 第一次：服务端直接断开连接，浏览器报网络失败
+    await page.keyboard.press('Enter')
+    await expect(transfer.status).toContainText('上传失败')
+    expect((await transfer.calls('outPlugin'))).toHaveLength(0)
+
+    // 回车重试：同一个目标、同一个地址，这次成功
+    await page.keyboard.press('Enter')
+    await transfer.expectCallCount('outPlugin', 1)
+    expect((await transfer.calls('copyText'))[0].args[0]).toBe('https://img.example.com/i/retry-ok.png')
   })
 })

@@ -23,6 +23,23 @@ export const CONFIG_BASE = Object.freeze({ targets: TARGETS, downloadDir: '', la
 
 export const LOCAL_TARGET = TARGETS[0];
 
+// 图床目标独立给出，需要它的用例用 TARGETS_WITH_IMAGEHOST 组合成完整配置。
+export const IMAGEHOST_TARGET = Object.freeze({
+  id: 't-img', name: '示例图床', type: 'imagehost', dir: '', target: '', port: '', remoteDir: '',
+  api: 'https://img.example.com/api/upload', token: '', fileNameField: '', customHeaders: '', responsePath: '', urlPrefix: ''
+});
+
+export const TARGETS_WITH_IMAGEHOST = Object.freeze([...TARGETS, IMAGEHOST_TARGET]);
+
+// 「示例图床」保存了 Token，其余目标不变。
+export const CONFIG_WITH_TOKEN = Object.freeze({
+  ...CONFIG_BASE,
+  targets: TARGETS_WITH_IMAGEHOST.map((target) => (target.id === 't-img' ? { ...target, token: 'img-token-123' } : target))
+});
+
+// 图床上传的典型返回：兰空风格的 data.links.url。
+export const IMAGEHOST_OK_BODY = JSON.stringify({ code: 200, data: { links: { url: 'https://img.example.com/i/abc.png' } } });
+
 // 「公司服务器」保存了登录密码，其余目标不变。
 export const CONFIG_WITH_PASSWORD = Object.freeze({
   ...CONFIG_BASE,
@@ -64,6 +81,11 @@ export function createFakeServices(overrides = {}) {
     runScp: async (request) => {
       record('runScp', request);
       return { ok: true, reason: '', code: 0, stderr: '' };
+    },
+    // 默认成功并返回兰空风格的地址；用例里用 uploadImage 覆盖成失败结果。
+    uploadImage: async (request) => {
+      record('uploadImage', request);
+      return { ok: true, reason: '', status: 200, body: IMAGEHOST_OK_BODY };
     },
     defaultDownloadDir: () => 'D:\\Downloads',
     ...overrides

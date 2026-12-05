@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -351,5 +352,198 @@ describe('删除交接文件', () => {
     expect(fs.existsSync(path.join(writer.dir, share.fileName))).toBe(false);
     expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
     expect(fs.readFileSync(note, 'utf8')).toBe('keep');
+  });
+});
+
+describe('上传到图床（真实的回环 HTTP 服务）', () => {
+  // 与真实插件一致的调用方式：只把端口换成临时服务的，其余参数原样。
+  let server;
+  let seen; // 服务端看到的这次请求
+  let respond; // (req, res) => void，用例自己决定怎么响应
+
+  const listen = () => new Promise((resolve) => {
+    server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        seen = { headers: req.headers, body: Buffer.concat(chunks) };
+        respond(req, res);
+      });
+    });
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+  });
+
+  const upload = async (overrides = {}) => {
+    const port = await listen();
+    const services = create({ tmpdir });
+    const file = path.join(root, '图.png');
+    fs.writeFileSync(file, Buffer.from('png-bytes'));
+    return services.uploadImage({
+      url: `http://127.0.0.1:${port}/api/upload`,
+      headers: { Authorization: 'Bearer img-token-123' },
+      fileField: 'file',
+      filePath: file,
+      fileName: '图-20261124-090507-abc123.png',
+      timeoutMs: 2000,
+      ...overrides
+    });
+  };
+
+  afterEach(async () => {
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('multipart POST：参数名、文件名、文件内容、自定义头都到达服务端；2xx 视为成功并带回响应', async () => {
+    respond = (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'success', data: { links: { url: 'https://img.example.com/i/abc.png' } } }));
+    };
+    const result = await upload();
+    expect(result).toMatchObject({ ok: true, status: 200 });
+    expect(seen.headers.authorization).toBe('Bearer img-token-123');
+    expect(seen.headers['content-type']).toMatch(/^multipart\/form-data; boundary=dagu-transfer-/);
+    const body = seen.body.toString('utf8');
+    expect(body).toContain('Content-Disposition: form-data; name="file"; filename="图-20261124-090507-abc123.png"');
+    expect(seen.body.includes(Buffer.from('png-bytes'))).toBe(true);
+    expect(JSON.parse(result.body).data.links.url).toBe('https://img.example.com/i/abc.png');
+  });
+
+  it('401 与 500 照实带回状态码与响应正文，不抛异常', async () => {
+    respond = (req, res) => { res.writeHead(401); res.end(JSON.stringify({ message: 'Unauthorized' })); };
+    expect(await upload()).toMatchObject({ ok: false, status: 401 });
+    respond = (req, res) => { res.writeHead(500); res.end('boom'); };
+    expect(await upload()).toMatchObject({ ok: false, status: 500, body: 'boom' });
+  });
+
+  it('大响应只保留上限内的正文', async () => {
+    respond = (req, res) => { res.writeHead(200); res.end('x'.repeat(3 * 1024 * 1024)); };
+    const result = await upload();
+    expect(result.ok).toBe(true);
+    expect(result.body.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  });
+
+  it('服务端不响应时按超时结束，不无限等待', async () => {
+    respond = () => {}; // 收到请求后什么都不做
+    const startedAt = Date.now();
+    const result = await upload({ timeoutMs: 300 });
+    expect(result).toMatchObject({ ok: false, reason: 'timeout' });
+    expect(Date.now() - startedAt).toBeLessThan(4000);
+  });
+
+
+
+  it('纯文本响应原样回传（catbox 形态），页面侧据此取地址', async () => {
+    const port = await listen();
+    respond = (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('https://files.catbox.moe/abc.png');
+    };
+    const services = create({ tmpdir });
+    const file = path.join(root, 'a.png');
+    fs.writeFileSync(file, 'x');
+    const result = await services.uploadImage({
+      url: `http://127.0.0.1:${port}/api.php`, headers: {},
+      fileField: 'fileToUpload', filePath: file, fileName: 'a.png', timeoutMs: 2000
+    });
+    expect(result).toMatchObject({ ok: true, status: 200 });
+    expect(result.body).toBe('https://files.catbox.moe/abc.png');
+  });
+  it('imgloc 形态端到端：字段名 image、响应顶层 url 自动识别（2026-12-05 走查回归）', async () => {
+    // imgloc.com 是自建 PHP 图床：POST /upload.php、文件字段 image、响应 { ok, url }、匿名上传。
+    // 主人此前按 Chevereto 路径 /api/1/upload 配置被网关 405 拒绝——这里固化正确形态的全链路。
+    const port = await listen();
+    const url = (path = '/upload.php') => `http://127.0.0.1:${port}${path}`;
+    respond = (req, res) => {
+      const body = seen.body.toString('utf8');
+      res.writeHead(body.includes('name="image"') ? 200 : 400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body.includes('name="image"')
+        ? { ok: true, url: 'https://imgloc.com/i/202612/abc.png' }
+        : { ok: false, code: 'no_file', message: '未接收到图片数据。' }));
+    };
+    const services = create({ tmpdir });
+    const file = path.join(root, '图.png');
+    fs.writeFileSync(file, Buffer.from('png-bytes'));
+
+    // 字段名按 imgloc：成功，且顶层 url 被页面侧级联识别
+    const good = await services.uploadImage({
+      url: url('/upload.php'), headers: {},
+      fileField: 'image', filePath: file, fileName: '图-20261205-aaaaaa.png', timeoutMs: 2000
+    });
+    expect(good).toMatchObject({ ok: true, status: 200 });
+    expect(JSON.parse(good.body).url).toBe('https://imgloc.com/i/202612/abc.png');
+    expect(seen.body.toString('utf8')).toContain('filename="图-20261205-aaaaaa.png"');
+
+    // 字段名保持默认 file（主人没开高级选项的形态）：图床给出中文原因
+    const wrong = await services.uploadImage({
+      url: url('/upload.php'), headers: {},
+      fileField: 'file', filePath: file, fileName: '图.png', timeoutMs: 2000
+    });
+    expect(wrong).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it('重定向跟随：308 保留方法与请求体到达新地址（sm.ms → s.ee 迁移场景）', async () => {
+    const port = await listen();
+    const url = (path = '/v1/upload') => `http://127.0.0.1:${port}${path}`;
+    const finalBodies = [];
+    respond = (req, res) => {
+      // 旧地址 308 到新路径；新路径收到的请求带完整 multipart 与自定义头
+      if (req.url === '/v1/upload') {
+        res.writeHead(308, { Location: '/v1/file/upload' });
+        res.end();
+        return;
+      }
+      finalBodies.push({ url: req.url, auth: req.headers.authorization, body: seen.body.toString('utf8') });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'success', data: { url: 'https://s.ee/i/a.png' } }));
+    };
+    const services = create({ tmpdir });
+    const file = path.join(root, 'a.png');
+    fs.writeFileSync(file, 'x');
+    const result = await services.uploadImage({
+      url: url('/v1/upload'),
+      headers: { Authorization: 'Bearer img-token-123' },
+      fileField: 'image', filePath: file, fileName: 'a.png', timeoutMs: 2000
+    });
+    expect(result).toMatchObject({ ok: true, status: 200 });
+    expect(finalBodies).toHaveLength(1);
+    expect(finalBodies[0].url).toBe('/v1/file/upload');
+    // 自定义头（含 Token）跟随到新地址
+    expect(finalBodies[0].auth).toBe('Bearer img-token-123');
+    expect(finalBodies[0].body).toContain('name="image"');
+  });
+
+  it('重定向超过上限时按失败收尾，不无限跟随', async () => {
+    const port = await listen();
+    respond = (req, res) => {
+      // 每一跳都再 308 到自己：永远跳不完
+      res.writeHead(308, { Location: '/next' });
+      res.end();
+    };
+    const services = create({ tmpdir });
+    const file = path.join(root, 'a.png');
+    fs.writeFileSync(file, 'x');
+    const result = await services.uploadImage({
+      url: `http://127.0.0.1:${port}/start`, headers: {},
+      fileField: 'file', filePath: file, fileName: 'a.png', timeoutMs: 2000
+    });
+    expect(result.ok).toBe(false);
+    expect(result.status).toBeGreaterThanOrEqual(300);
+  });
+  it('连接被拒绝与非法地址如实报告', async () => {
+    const services = create({ tmpdir });
+    const file = path.join(root, 'a.png');
+    fs.writeFileSync(file, 'x');
+    // 没有服务监听的端口
+    const refused = await services.uploadImage({
+      url: 'http://127.0.0.1:1/up', headers: {}, fileField: 'file', filePath: file, fileName: 'a.png', timeoutMs: 2000
+    });
+    expect(refused).toMatchObject({ ok: false, reason: 'network' });
+    expect(JSON.stringify(refused)).not.toContain('Authorization');
+    expect(await services.uploadImage({ url: 'not a url', headers: {}, fileField: 'file', filePath: file, fileName: 'a.png' }))
+      .toMatchObject({ ok: false, reason: 'bad-url' });
+    expect(await services.uploadImage({ url: 'ftp://x/up', headers: {}, fileField: 'file', filePath: file, fileName: 'a.png' }))
+      .toMatchObject({ ok: false, reason: 'bad-url' });
+    expect(await services.uploadImage({ url: 'http://127.0.0.1:1/up', headers: {}, fileField: 'file', filePath: path.join(root, 'gone.png'), fileName: 'a.png' }))
+      .toMatchObject({ ok: false, reason: 'read-file' });
   });
 });

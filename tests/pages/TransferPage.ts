@@ -46,6 +46,23 @@ export const NAS_TARGET = {
   remoteDir: '/home/wjj/share'
 }
 
+// 与单测 fakes.js 的 IMAGEHOST_TARGET 同一个 id；api 指向 E2E 里起的假图床
+export const IMAGEHOST_TARGET = {
+  id: 't-img',
+  name: '示例图床',
+  type: 'imagehost',
+  dir: '',
+  target: '',
+  port: '',
+  remoteDir: '',
+  api: '',
+  token: '',
+  fileNameField: '',
+  customHeaders: '',
+  responsePath: '',
+  urlPrefix: ''
+}
+
 export const NO_PASTED_PATH = '没有读到粘贴的内容：请先复制远端路径，粘贴后回车，或直接输入'
 
 export type TransferStubSettings = {
@@ -234,6 +251,20 @@ export function installTransferStub() {
         const outcome = scpResults[Math.min(scpRuns, scpResults.length - 1)]
         scpRuns += 1
         return outcome === 'ok' ? { ok: true, reason: '', code: 0, stderr: '' } : { ok: false, reason: 'exit', ...outcome }
+      },
+      // 图床上传：请求由页面侧构造，这里与真实服务一样「把请求发出去、带回状态码与响应正文」。
+      // 真实实现走 Node 的 http 模块（不受 CORS 约束）；替身用页面 fetch 打同一个回环服务，
+      // 假图床返回 CORS 头后行为等价。超时不在这里模拟，真实超时由 services.test.js 覆盖。
+      uploadImage: async (request: any) => {
+        record('uploadImage', request)
+        try {
+          const form = new FormData()
+          form.append(request.fileField || 'file', new Blob([new Uint8Array([1, 2, 3])]), request.fileName || 'file.png')
+          const response = await fetch(request.url, { method: 'POST', headers: request.headers || {}, body: form })
+          return { ok: response.ok, reason: '', status: response.status, body: await response.text() }
+        } catch (error) {
+          return { ok: false, reason: 'network', status: null, body: '', message: String(error) }
+        }
       }
     }
 
@@ -298,8 +329,11 @@ export class TransferPage {
     })
   }
 
+  // 行标题的纯文本（不含行内徽标——徽标是「图床」这类标签，不属于名字）
   titles() {
-    return this.rows.locator('.transfer-row-title').allTextContents()
+    return this.rows
+      .locator('.transfer-row-title')
+      .evaluateAll((nodes) => nodes.map((node) => (node.childNodes[0]?.textContent ?? '').trim()))
   }
 
   // 本机保存的登录密码（插件 localStorage 里的 dagu-transfer.secrets）

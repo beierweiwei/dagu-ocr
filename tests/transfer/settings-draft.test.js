@@ -143,6 +143,42 @@ describe('配置页的草稿', () => {
     expect(cleared.draft.targets[0].target).toBe('10.0.0.5');
   });
 
+  it('添加图床：名称、API 地址、Token 与高级选项进草稿，Token 清空就不再带 token', () => {
+    const base = createDraft({ targets: [] });
+    const added = upsertTarget(base, {
+      ...newTargetForm('imagehost'),
+      name: '示例图床',
+      api: 'https://img.example.com/api/upload',
+      token: 'img-token-123',
+      fileNameField: 'image',
+      customHeaders: '{"X-API-Key": "k1"}',
+      responsePath: 'data.links.url',
+      urlPrefix: 'https://cdn.example.com'
+    });
+    expect(added.errors).toEqual({});
+    expect(added.draft.targets[0]).toMatchObject({
+      type: 'imagehost', api: 'https://img.example.com/api/upload', token: 'img-token-123',
+      fileNameField: 'image', customHeaders: '{"X-API-Key": "k1"}', responsePath: 'data.links.url', urlPrefix: 'https://cdn.example.com'
+    });
+    // 编辑清空 Token：目标保留，token 字段不再出现
+    const cleared = upsertTarget(base, { ...added.draft.targets[0], token: '' });
+    expect(cleared.errors).toEqual({});
+    expect(cleared.draft.targets[0]).not.toHaveProperty('token');
+    expect(cleared.draft.targets[0].api).toBe('https://img.example.com/api/upload');
+  });
+
+  it('图床表单逐项校验：API 地址、Token、高级选项各自指出问题', () => {
+    const base = createDraft({ targets: [] });
+    const newlineToken = `a${String.fromCharCode(10)}b`;
+    const result = upsertTarget(base, { ...newTargetForm('imagehost'), name: '图床', api: 'img.example.com', token: newlineToken, customHeaders: 'not-json' });
+    expect(result.draft).toBe(base);
+    expect(result.errors).toEqual({
+      api: '必须以 http:// 或 https:// 开头',
+      token: 'Token 不能包含换行或控制字符',
+      customHeaders: '必须是 JSON 对象，键和值都是字符串'
+    });
+  });
+
   it('删除目标、上下移动目标', () => {
     const ids = [TARGETS[0].id, TARGETS[1].id, TARGETS[2].id];
     const base = createDraft({ targets: TARGETS });
