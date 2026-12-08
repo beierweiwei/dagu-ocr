@@ -4,8 +4,9 @@ import './styles.css';
 import { OCRApp } from './ocr.js';
 import { pngSizeFromDataUrl } from './image-size.js';
 import { displayUnderCursor, isDesktopCaptureSupported, isHdrDisplay } from './capture/desktop-capture.js';
-import { createPrimeKey, primeCaptureFrame } from './capture/prime-frame.js';
+import { createPrimeKey, primeCaptureFrame, publishPrimedFrame } from './capture/prime-frame.js';
 import { acknowledgeHandoff } from './share/handoff.js';
+import { resolveChildWindowBase } from './child-window-url.js';
 
 const win = globalThis.window || globalThis;
 const EDITOR_PAGE = 'overlay.html';
@@ -58,8 +59,24 @@ function editorKey() {
   return `dagu-ocr-editor-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+// 子窗口页面地址:开发模式(http)下宿主拒收 http:// 地址,改用插件安装目录的 file:// 基址。
+function childWindowUrl(page) {
+  const base = resolveChildWindowBase({
+    protocol: window.location.protocol,
+    pageHref: window.location.href,
+    pluginDirUrl: win.__daguOcrPluginDirUrl
+  });
+  return new URL(page, base);
+}
+
+// 开发会话判定:页面由 vite(http://)服务且 preload 已暴露插件安装目录。
+// 此时 localStorage 按 origin 隔离,预抓帧要经 vite 内存通道交给 file:// 覆盖层。
+function isDevSession() {
+  return window.location.protocol !== 'file:' && Boolean(win.__daguOcrPluginDirUrl);
+}
+
 function overlayUrl(options = {}) {
-  const url = new URL(EDITOR_PAGE, window.location.href);
+  const url = childWindowUrl(EDITOR_PAGE);
   const mode = options.mode === 'image' ? 'image' : 'screen';
   url.searchParams.set('mode', mode);
   if (mode === 'screen') {
@@ -74,6 +91,7 @@ function overlayUrl(options = {}) {
   if (options.imageKey) url.searchParams.set('imageKey', options.imageKey);
   if (options.image) url.searchParams.set('image', options.image);
   if (options.primeKey) url.searchParams.set('primeKey', options.primeKey);
+  if (options.frameChannel) url.searchParams.set('frameChannel', options.frameChannel);
   if (options.waitForImage) url.searchParams.set('waitForImage', '1');
   if (options.returnInput) url.searchParams.set('returnInput', '1');
   return url.href;
@@ -197,7 +215,7 @@ function openPinWindow({ imageUrl, bounds }) {
   const width = Math.max(40, Math.round(bounds.width));
   const height = Math.max(40, Math.round(bounds.height));
   const position = { x: Math.round(bounds.x), y: Math.round(bounds.y) };
-  const url = new URL('pin.html', window.location.href);
+  const url = childWindowUrl('pin.html');
   url.searchParams.set('pinId', pinId);
   url.searchParams.set('pinKey', key);
 
@@ -349,10 +367,17 @@ function startScreenshotFlow() {
 
   const bounds = display?.bounds || { x: 0, y: 0, width: 1280, height: 800 };
   // 抓帧与覆盖层窗口创建并行：窗口加载完成时画面通常已就绪，不再等第二轮采集。
+  // 开发模式下 localStorage 跨 origin 不共享,帧改经 vite 内存通道交接(正式版走 localStorage)。
   const primeKey = createPrimeKey();
-  void primeCaptureFrame({ win, display, key: primeKey });
+  const frameChannel = isDevSession() ? win.location.origin : '';
+  void primeCaptureFrame({
+    win,
+    display,
+    key: primeKey,
+    publish: frameChannel ? { endpoint: frameChannel } : null
+  });
   const child = createOverlayWindow({
-    url: overlayUrl({ mode: 'screen', display, primeKey }),
+    url: overlayUrl({ mode: 'screen', display, primeKey, frameChannel }),
     bounds,
     fallback: () => startNativeScreenshotFlow()
   });

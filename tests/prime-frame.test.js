@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPrimeKey, primeCaptureFrame, readPrimedFrame } from '../plugin/src/capture/prime-frame.js';
+import {
+  createPrimeKey,
+  primeCaptureFrame,
+  publishPrimedFrame,
+  readPrimedFrame,
+  readPrimedFrameViaFetch
+} from '../plugin/src/capture/prime-frame.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -166,5 +172,117 @@ describe('readPrimedFrame', () => {
 
     await expect(readPrimedFrame({ win, key: '' })).resolves.toBeNull();
     await expect(readPrimedFrame({ win: {}, key: 'k' })).resolves.toBeNull();
+  });
+});
+
+// 开发模式(localStorage 按 origin 隔离)下预抓帧经 vite 内存通道交接:
+// 主页面 publishPrimedFrame POST、覆盖层 readPrimedFrameViaFetch 轮询。
+describe('开发通道 publishPrimedFrame / readPrimedFrameViaFetch', () => {
+  function fakeFetch(handlers) {
+    const calls = [];
+    const fetchMock = vi.fn(async (url, options) => {
+      calls.push({ url, options });
+      return handlers(url, options);
+    });
+    return { fetchMock, calls };
+  }
+
+  it('发布成功:POST 到通道端点并返回 true', async () => {
+    const { fetchMock, calls } = fakeFetch(() => ({ ok: true }));
+
+    await expect(publishPrimedFrame({
+      key: 'k1',
+      payload: { dataUrl: 'data:image/png;base64,F' },
+      endpoint: 'http://127.0.0.1:5173/',
+      fetch: fetchMock
+    })).resolves.toBe(true);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('http://127.0.0.1:5173/@dagu-prime/k1');
+    expect(calls[0].options.method).toBe('POST');
+    expect(JSON.parse(calls[0].options.body)).toMatchObject({ dataUrl: 'data:image/png;base64,F' });
+  });
+
+  it('发布失败(网络层异常)返回 false 不抛出', async () => {
+    const { fetchMock } = fakeFetch(() => { throw new Error('down'); });
+
+    await expect(publishPrimedFrame({ key: 'k1', payload: {}, endpoint: 'http://x', fetch: fetchMock })).resolves.toBe(false);
+  });
+
+  it('没有 key 或端点时不发请求', async () => {
+    const { fetchMock, calls } = fakeFetch(() => ({ ok: true }));
+
+    await publishPrimedFrame({ key: '', payload: {}, endpoint: 'http://x', fetch: fetchMock });
+    await publishPrimedFrame({ key: 'k', payload: {}, endpoint: '', fetch: fetchMock });
+
+    expect(calls).toHaveLength(0);
+  });
+
+  it('primeCaptureFrame 抓帧成功时把帧发布到开发通道', async () => {
+    const win = fakeWin();
+    const { fetchMock, calls } = fakeFetch(() => ({ ok: true }));
+    const publish = { endpoint: 'http://127.0.0.1:5173', fetch: fetchMock };
+    const key = createPrimeKey();
+
+    await primeCaptureFrame({ win, display: DISPLAY, key, delayMs: 0, publish });
+
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(calls[0].options.body)).toMatchObject({ dataUrl: 'data:image/png;base64,FRAME' });
+  });
+
+  it('primeCaptureFrame 抓帧失败时向开发通道发布失败标记', async () => {
+    const win = fakeWin({ capture: async () => [] });
+    const { fetchMock, calls } = fakeFetch(() => ({ ok: true }));
+    const key = createPrimeKey();
+
+    await primeCaptureFrame({
+      win, display: DISPLAY, key, delayMs: 0,
+      publish: { endpoint: 'http://127.0.0.1:5173', fetch: fetchMock }
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(calls[0].options.body)).toMatchObject({ failed: true });
+  });
+
+  it('覆盖层经通道轮询,帧就绪后取走', async () => {
+    let attempts = 0;
+    const { fetchMock } = fakeFetch((url) => {
+      attempts += 1;
+      if (attempts < 3) return { ok: false, status: 404 };
+      return { ok: true, json: async () => ({ dataUrl: 'data:image/png;base64,VIA' }) };
+    });
+
+    await expect(readPrimedFrameViaFetch({
+      key: 'k1', base: 'http://127.0.0.1:5173/', timeoutMs: 2000, intervalMs: 5, fetch: fetchMock
+    })).resolves.toMatchObject({ dataUrl: 'data:image/png;base64,VIA' });
+    expect(attempts).toBe(3);
+  });
+
+  it('通道标记失败时立即返回,不等待超时', async () => {
+    const { fetchMock } = fakeFetch(() => ({ ok: true, json: async () => ({ failed: true }) }));
+    const startedAt = Date.now();
+
+    await expect(readPrimedFrameViaFetch({
+      key: 'k1', base: 'http://127.0.0.1:5173', timeoutMs: 60000, intervalMs: 5, fetch: fetchMock
+    })).resolves.toBeNull();
+
+    expect(Date.now() - startedAt).toBeLessThan(200);
+  });
+
+  it('超时后返回空', async () => {
+    const { fetchMock } = fakeFetch(() => ({ ok: false, status: 404 }));
+
+    await expect(readPrimedFrameViaFetch({
+      key: 'k1', base: 'http://127.0.0.1:5173', timeoutMs: 60, intervalMs: 10, fetch: fetchMock
+    })).resolves.toBeNull();
+  });
+
+  it('没有 key 或 base 时返回空不发请求', async () => {
+    const { fetchMock, calls } = fakeFetch(() => ({ ok: true, json: async () => ({}) }));
+
+    await readPrimedFrameViaFetch({ key: '', base: 'http://x', fetch: fetchMock });
+    await readPrimedFrameViaFetch({ key: 'k', base: '', fetch: fetchMock });
+
+    expect(calls).toHaveLength(0);
   });
 });
