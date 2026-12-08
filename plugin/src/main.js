@@ -7,16 +7,23 @@ import { displayUnderCursor, isDesktopCaptureSupported, isHdrDisplay } from './c
 import { createPrimeKey, primeCaptureFrame, publishPrimedFrame } from './capture/prime-frame.js';
 import { acknowledgeHandoff } from './share/handoff.js';
 import { resolveChildWindowBase } from './child-window-url.js';
+import { createPageStateRecorder } from './page-state-recorder.js';
 
 const win = globalThis.window || globalThis;
 const EDITOR_PAGE = 'overlay.html';
 
+// 页面状态记录仪(诊断):面板开合与关键事件写 %TEMP%/dagu-page-state.json,
+// 用于定位「唤出主窗口看到配置页」这类无宿主日志可查的页面侧问题。
+const pageStateRecorder = createPageStateRecorder({ writer: win.__daguOcrWriteTextFile });
+
 function hideMainWindow() {
+  pageStateRecorder.record('hideMainWindow');
   if (typeof win?.ztools?.hideMainWindow === 'function') win.ztools.hideMainWindow();
   else if (typeof win?.utools?.hideMainWindow === 'function') win.utools.hideMainWindow();
 }
 
 function showMainWindow() {
+  pageStateRecorder.record('showMainWindow');
   if (typeof win?.ztools?.showMainWindow === 'function') win.ztools.showMainWindow();
   else if (typeof win?.utools?.showMainWindow === 'function') win.utools.showMainWindow();
 }
@@ -510,7 +517,8 @@ function handleEditorMessage(message) {
 controller = new OCRApp({
   win,
   onScreenshotRequest: startScreenshotFlow,
-  onEditRequest: openEditorWindow
+  onEditRequest: openEditorWindow,
+  recorder: pageStateRecorder
 });
 win.app = controller;
 
@@ -529,6 +537,9 @@ if (win?.ztools && typeof win.ztools.onPluginEnter === 'function') {
 const lifecycleHost = win?.ztools || win?.utools;
 if (typeof lifecycleHost?.onPluginOut === 'function') {
   lifecycleHost.onPluginOut(() => {
+    pageStateRecorder.record('pluginOut');
+    // 视图被收起时重置配置面板:面板开着 → 直接离开 → 再唤出主窗口,不应看到残留的配置页。
+    controller.hideConfigPanel('pluginOut');
     // 宿主收起插件时（例如截图期间按 Esc，宿主主进程截获「返回搜索页面」），主视图收到 PluginOut，
     // 但全屏冻结画面是独立子窗口，不会自己退出——不关的话它悬在屏幕上，看起来像「按 Esc 没反应」。
     // 分享场景例外：acknowledgeHandoff 写下确认标记后，覆盖层按自己的节奏收尾关闭。
