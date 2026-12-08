@@ -1,5 +1,6 @@
 import { defineConfig, devices } from '@playwright/test'
 import { existsSync } from 'node:fs'
+import { transferServerUrl, transferServerPort } from './tests/fixtures/servers'
 
 const e2ePort = process.env.DAGU_OCR_E2E_PORT || '4173'
 const e2eServerUrl = `http://127.0.0.1:${e2ePort}`
@@ -95,10 +96,18 @@ export default defineConfig({
       },
     },
   ],
-  webServer: {
-    command: `npx vite --config plugin/vite.config.js --host 127.0.0.1 --port ${e2ePort}`,
-    url: e2eServerUrl,
-    reuseExistingServer: !process.env.CI,
-    timeout: 120000,
-  },
+  webServer: [
+    {
+      command: `npx vite --config plugin/vite.config.js --host 127.0.0.1 --port ${e2ePort}`,
+      url: e2eServerUrl,
+      reuseExistingServer: !process.env.CI,
+      timeout: 120000,
+    },
+    {
+      command: `npx vite --config transfer/vite.config.js --host 127.0.0.1 --port ${transferServerPort}`,
+      url: transferServerUrl,
+      reuseExistingServer: !process.env.CI,
+      timeout: 120000,
+    },
+  ],
 })

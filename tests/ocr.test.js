@@ -123,4 +123,24 @@ describe('OCRApp', () => {
     expect(app.state.showResult).toBe(false);
     expect(app.history).toHaveLength(1);
   });
+
+  // 走查现场:配置面板开着时按 F1 进截图流程,流程结束宿主恢复插件视图,
+  // 用户看到的是残留的配置面板。指令进入即离开配置态。
+  it('指令进入(setInputMode)时关闭残留的配置面板', () => {
+    const app = new OCRApp({ store: createStore(), providerService: createProviderService() });
+    app.showConfigPanel();
+    expect(app.state.showConfig).toBe(true);
+
+    app.setInputMode('edit');
+    expect(app.state.showConfig).toBe(false);
+  });
+
+  it('配置(setup)指令先重置再打开面板,不受关闭影响', () => {
+    const app = new OCRApp({ store: createStore(), providerService: createProviderService() });
+    app.showConfigPanel();
+
+    return app.handlePluginEnter({ code: 'setup' }).then(() => {
+      expect(app.state.showConfig).toBe(true);
+    });
+  });
 });

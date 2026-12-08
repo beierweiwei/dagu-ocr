@@ -39,10 +39,17 @@ describe('主色解析（与 ZTools 规则一致）', () => {
     expect(resolveThemePrimaryColor({})).toBe('#059669');
     expect(resolveThemePrimaryColor({ primaryColor: 'unknown' })).toBe('#059669');
   });
+
+  it('深色下取宿主的深色一组色阶', () => {
+    expect(resolveThemePrimaryColor({ isDark: true, primaryColor: 'blue' })).toBe('#38bdf8');
+    expect(resolveThemePrimaryColor({ isDark: true, primaryColor: 'pink' })).toBe('#f472b6');
+    expect(resolveThemePrimaryColor({ isDark: true })).toBe('#34d399');
+    expect(resolveThemePrimaryColor({ isDark: true, primaryColor: 'custom', customColor: '#123456' })).toBe('#123456');
+  });
 });
 
 describe('ZTools theme sync', () => {
-  it('按命名主题派生出完整的深色文字色阶', () => {
+  it('深色：页面加 dark 类，主色取深色色阶，按钮上用深色文字；切回浅色时同步撤掉', () => {
     const doc = createDocument();
     const listeners = [];
     const win = {
@@ -54,15 +61,55 @@ describe('ZTools theme sync', () => {
 
     const dispose = createZtoolsThemeSync({ win, doc });
 
+    expect(doc.rootClasses.has('dark')).toBe(true);
+    expect(doc.style.get('--primary-color')).toBe('#38bdf8');
+    expect(doc.style.get('--primary-hover')).toBe('#31a6da');
+    expect(doc.style.get('--primary-contrast')).toBe('#1f2937');
+
+    listeners.forEach((listener) => listener({ isDark: false, primaryColor: 'purple' }));
+    expect(doc.rootClasses.has('dark')).toBe(false);
+    expect(doc.style.get('--primary-color')).toBe('#7c3aed');
+    expect(doc.style.get('--primary-hover')).toBe('#6d33d1');
+    expect(doc.style.get('--primary-contrast')).toBe('#ffffff');
+    dispose();
+    expect(doc.style.size).toBe(0);
+    expect(doc.rootClasses.has('dark')).toBe(false);
+  });
+
+  it('浅色：页面不带 dark 类，主色按浅色色阶派生', () => {
+    const doc = createDocument();
+    const win = {
+      ztools: {
+        getThemeInfo: () => ({ isDark: false, primaryColor: 'blue' }),
+        onThemeChange: () => {},
+      },
+    };
+
+    const dispose = createZtoolsThemeSync({ win, doc });
+
+    expect(doc.rootClasses.has('dark')).toBe(false);
     expect(doc.style.get('--primary-color')).toBe('#0284c7');
     expect(doc.style.get('--primary-hover')).toBe('#0274af');
     expect(doc.style.get('--primary-contrast')).toBe('#ffffff');
-    expect(doc.rootClasses.has('dark')).toBe(false);
-
-    listeners.forEach((listener) => listener({ primaryColor: 'purple' }));
-    expect(doc.style.get('--primary-color')).toBe('#7c3aed');
     dispose();
+  });
+
+  it('宿主没有主题接口时，深浅色跟随系统设置，主色不动', () => {
+    const doc = createDocument();
+    const listeners = [];
+    const media = {
+      matches: true,
+      addEventListener: (type, listener) => listeners.push(listener),
+      removeEventListener: (type, listener) => listeners.splice(listeners.indexOf(listener), 1)
+    };
+    const dispose = createZtoolsThemeSync({ win: { matchMedia: () => media }, doc });
+
+    expect(doc.rootClasses.has('dark')).toBe(true);
     expect(doc.style.size).toBe(0);
+    listeners[0]({ matches: false });
+    expect(doc.rootClasses.has('dark')).toBe(false);
+    dispose();
+    expect(listeners).toHaveLength(0);
   });
 
   it('优先采用宿主注入的 --plugin-primary-color', () => {

@@ -1,5 +1,43 @@
 import { Page, Locator, expect } from '@playwright/test'
 
+// 大古截图主页面的宿主替身：ZTools 提供商 + 主题接口。
+// 与真实宿主一致：getThemeInfo 返回当前的深浅色，onThemeChange 在变化时回调。
+export async function installOcrHostStub(
+  page: Page,
+  { isDark = false, primaryColor = 'green', customColor = '#db2777' }: { isDark?: boolean; primaryColor?: string; customColor?: string } = {}
+) {
+  await page.addInitScript(({ isDark, primaryColor, customColor }) => {
+    ;(window as any).__ztoolsExpendHeights = []
+    localStorage.setItem('dagu-ocr.preferences', JSON.stringify({
+      ocrProviderId: 'ztools:mock-ocr',
+      translationProviderId: 'ztools:mock-translation',
+      sourceLang: 'auto',
+      targetLang: 'zh-CN',
+      syncSecrets: false
+    }))
+    ;(window as any).ztools = {
+      getThemeInfo: () => ({ isDark, primaryColor, customColor }),
+      onThemeChange: () => {},
+      setExpendHeight: (height: number) => {
+        ;(window as any).__ztoolsExpendHeights.push(height)
+      },
+      providers: {
+        getProviders: async (type: string) => [{
+          id: `mock-${type}`,
+          label: type === 'ocr' ? '测试 OCR 节点' : '测试翻译节点'
+        }],
+        invokeProvider: async (type: string, input: { text?: string }) => (
+          type === 'ocr' ? 'Mock OCR Result' : `Mock Translation: ${input.text || ''}`
+        )
+      },
+      copyText: (value: string) => {
+        ;(window as any).__copiedText = value
+        return true
+      }
+    }
+  }, { isDark, primaryColor, customColor })
+}
+
 export class OcrPage {
   readonly page: Page
   readonly dropArea: Locator

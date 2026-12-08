@@ -33,6 +33,12 @@ PR 默认 draft。CLI 无法自动完成的点：
 2. **自检清单**：先核实（无调试日志 / 无硬编码密钥 / diff 仅限 `plugins/<id>/`），再 `gh pr edit <n> -R ZToolsCenter/ZTools-plugins --body-file <file>`（正文先 `Write` 到临时文件再提交）。「已在本地 ZTools 客户端实测」只能作者本人确认，不要代勾。
 3. **Ready for review**：`gh pr ready <n> -R ZToolsCenter/ZTools-plugins`。
 
+## 仓库里的两个插件
+
+- `plugin/` 是大古截图，`transfer/` 是大古快传，各自从自己的源码根目录发布：`npm run publish:plugin` 与 `npm run publish:transfer`。每个插件目录必须自包含，所以两个插件共用的文件（交接约定、主题、键值存储）在各自目录里有一份副本，由 `npm run sync:shared` 从源文件同步，`npm test` 会检查副本是否与源文件一致。
+- 两个插件之间的跳转契约（插件标题「大古快传」+ 指令名「接收分享」）定义在 `shared/dagu-transfer-shared.cjs`，改任何一侧的名称都要同步另一侧的 `plugin.json`，单测里有契约检查。
+- 待确认：`ztools publish` 每次发布都会在本地 HEAD 打 `ztools-last-publish` 标签，同一个仓库发两个插件时这个标签会被后发布的覆盖。首次发布大古快传之前先确认这个行为，必要时把两个插件分开提交。
+
 ## README 与截图位置
 
 - 面向使用者的 README 放 `plugin/README.md`（随插件提交进官方仓库）。

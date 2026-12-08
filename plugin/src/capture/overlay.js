@@ -5,7 +5,7 @@ import '../theme.css';
 import { captureDisplay, hostApi, withTimeout } from './desktop-capture.js';
 import { copyImageDataUrl, dataUrlToBlob } from '../clipboard-image.js';
 import { readEditorImage } from '../editor-image-handoff.js';
-import { readPrimedFrame } from './prime-frame.js';
+import { readPrimedFrame, readPrimedFrameViaFetch } from './prime-frame.js';
 import { createZtoolsThemeSync } from '../theme.js';
 import { createStage } from './stage.js';
 import { createSelection } from './selection.js';
@@ -14,6 +14,7 @@ import { createTextEditor } from './text-editor.js';
 import { createToolController } from './tool-controller.js';
 import { createToolbar } from './toolbar.js';
 import { selectionSizeLabel } from './geometry.js';
+import { handoffToTransfer } from '../share/handoff.js';
 
 const win = globalThis.window;
 const CHANNEL = 'dagu-ocr-editor';
@@ -24,6 +25,9 @@ const inlineImage = params.get('image') || '';
 const waitForImage = params.get('waitForImage') === '1';
 const returnToInput = params.get('returnInput') === '1';
 const primeKey = params.get('primeKey') || '';
+// 开发模式下预抓帧走 vite 内存通道(见 vite.config.js 的 primeFrameChannel):
+// file:// 覆盖层与 http:// 主页面 localStorage 不共享,只能经这个 base 轮询取帧。
+const frameChannel = params.get('frameChannel') || '';
 
 const display = {
   id: Number(params.get('displayId')) || 0,
@@ -338,6 +342,53 @@ function pinImage() {
   finish();
 }
 
+// 交给大古快传后由它接手：覆盖层直接关闭且不发 closed，主窗口只做本地清理，
+// 不再恢复窗口或退出插件，免得把刚打开的大古快传关掉。
+let sharing = false;
+
+async function shareImage() {
+  const dataUrl = composeImage();
+  if (!dataUrl) {
+    showHint('没有可分享的内容');
+    return;
+  }
+  if (sharing || state.finished) return;
+  sharing = true;
+  showHint('正在打开「大古快传」…', { sticky: true });
+  let storage = null;
+  try {
+    storage = win.localStorage;
+  } catch {
+    // 本地存储不可用时只能依赖跳转接口的返回值。
+  }
+  let result;
+  try {
+    result = await handoffToTransfer({
+      host: host(),
+      prepare: win.__daguOcrPrepareShare,
+      discard: win.__daguOcrDiscardShare,
+      acked: win.__daguOcrShareAcked,
+      storage,
+      dataUrl
+    });
+  } finally {
+    sharing = false;
+  }
+  if (!result.ok) {
+    showHint(result.message, { sticky: true });
+    return;
+  }
+  state.finished = true;
+  send('shared');
+  setTimeout(() => {
+    try {
+      win.close();
+    } catch {
+      // 窗口已关闭时忽略。
+    }
+  }, 150);
+}
+
 function sendResult(action) {
   const dataUrl = composeImage();
   if (!dataUrl) {
@@ -384,6 +435,8 @@ async function handleAction(action) {
     saveImage();
   } else if (action === 'pin') {
     pinImage();
+  } else if (action === 'share') {
+    await shareImage();
   } else if (action === 'ocr' || action === 'translate') {
     sendResult(action);
   }
@@ -423,7 +476,9 @@ async function resolveStageImage() {
   if (mode !== 'image') {
     // 主窗口触发时已并行抓帧，优先取用，省掉覆盖层加载完再采集的等待。
     if (primeKey) {
-      const primed = await readPrimedFrame({ win, key: primeKey });
+      const primed = frameChannel
+        ? await readPrimedFrameViaFetch({ key: primeKey, base: frameChannel })
+        : await readPrimedFrame({ win, key: primeKey });
       if (primed?.dataUrl) {
         return {
           dataUrl: primed.dataUrl,
