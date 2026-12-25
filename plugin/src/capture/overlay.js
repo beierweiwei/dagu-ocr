@@ -2,7 +2,7 @@
 
 import './overlay.css';
 import '../theme.css';
-import { captureDisplay, hostApi, withTimeout } from './desktop-capture.js';
+import { captureDesktop, captureDisplay, hostApi, withTimeout } from './desktop-capture.js';
 import { copyImageDataUrl, dataUrlToBlob } from '../clipboard-image.js';
 import { readEditorImage } from '../editor-image-handoff.js';
 import { readPrimedFrame, readPrimedFrameViaFetch } from './prime-frame.js';
@@ -471,7 +471,7 @@ function stepBack() {
   cancel();
 }
 
-// 图片模式读取待编辑图片；截图模式采集光标所在显示器。
+// 图片模式读取待编辑图片；截图模式采集所有显示器并拼成虚拟桌面。
 async function resolveStageImage() {
   if (mode !== 'image') {
     // 主窗口触发时已并行抓帧，优先取用，省掉覆盖层加载完再采集的等待。
@@ -488,7 +488,10 @@ async function resolveStageImage() {
         };
       }
     }
-    const capture = await withTimeout(captureDisplay(win, display), 4000, '屏幕采集超时');
+    // 宿主提供全部显示器列表时自行拼合整桌；旧宿主退回 URL 里的虚拟桌面信息（单显示器）。
+    const capture = typeof host()?.getAllDisplays === 'function'
+      ? await withTimeout(captureDesktop(win), 4000, '屏幕采集超时')
+      : await withTimeout(captureDisplay(win, display), 4000, '屏幕采集超时');
     return { dataUrl: capture.dataUrl, pixelSize: capture.pixelSize, frameSource: 'overlay' };
   }
   let dataUrl = '';

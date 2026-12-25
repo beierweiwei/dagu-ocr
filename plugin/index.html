@@ -19,5 +19,13 @@
     })();
   </script>
   <script type="module" src="/src/main.js"></script>
+  <script>
+    // ZTools 开发工具默认把项目根目录打包成 ZPX/asar；源码根入口里的 /src/main.js
+    // 在 file:// 下无法加载。此时跳到构建产物 dist/index.html；构建后的 dist 页面
+    // 已把入口改写为 assets 路径，不会命中这个条件。
+    if (location.protocol === 'file:' && document.querySelector('script[type="module"][src^="/src/"]')) {
+      location.replace('./dist/index.html');
+    }
+  </script>
 </body>
 </html>

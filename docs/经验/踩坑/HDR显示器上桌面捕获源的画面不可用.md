@@ -1,6 +1,6 @@
 ---
 status: 待审核
-updated: 2026-11-25
+updated: 2026-12-25
 ---
 
 # HDR 显示器上桌面捕获源的画面不可用
@@ -17,7 +17,7 @@ updated: 2026-11-25
 - 判断 HDR 用宿主返回的显示器对象（`getDisplayNearestPoint()` 等）：Windows 开着 HDR 时 Chromium 报 `depthPerComponent: 10`、`colorSpace` 里是 `scRGB linear (80 nit white)`；平时是 8 和 `sRGB`。
 - 只在 Windows 判断。macOS 的广色域屏也报 10 位色深，但采集链路没有这个问题。
 - 不要靠分析画面去猜。画面级的检测只拦得住「整帧纯白」，拦不住「发白过曝但还有内容」。
-- 多显示器只看光标所在的那一台，每次截图都重新取，用户开关 HDR 立刻生效。
+- 多显示器时只要有一台开着 HDR 就整体走系统截图；每次截图都重新取，用户开关 HDR 立刻生效。
 
 用 `ztools.screenCapture()` 要知道的两个副作用：
 
