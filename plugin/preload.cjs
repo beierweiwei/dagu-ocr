@@ -4,9 +4,21 @@ const EDITOR_CHANNEL = 'dagu-ocr-editor';
 // 插件安装目录(dist)的 file:// 目录地址。开发模式下主页面由 vite(http://127.0.0.1:5173)
 // 服务,而宿主 createBrowserWindow 只接受 file:// 地址——子窗口(截图覆盖层/编辑器/贴图)
 // 需要用这里的基址拼出 dist 里同名页面的地址,否则窗口创建失败、页面退化进主窗口。
+// 开发模式 preload 位于源码目录(旁边有 src/),正式安装包里根目录本身就是构建产物目录。
 try {
   const { pathToFileURL } = require('url');
-  window.__daguOcrPluginDirUrl = pathToFileURL(__dirname).href + '/';
+  const fs = require('fs');
+  const path = require('path');
+  let pluginDir = __dirname;
+  try {
+    const distDir = path.join(__dirname, 'dist');
+    if (fs.existsSync(path.join(__dirname, 'src')) && fs.existsSync(path.join(distDir, 'overlay.html'))) {
+      pluginDir = distDir;
+    }
+  } catch {
+    // 探测失败时沿用 preload 所在目录。
+  }
+  window.__daguOcrPluginDirUrl = pathToFileURL(pluginDir).href + '/';
 } catch {
   // 没有 Node 能力的环境用不到子窗口。
 }

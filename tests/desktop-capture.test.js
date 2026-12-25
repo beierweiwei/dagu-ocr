@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { captureDisplay, isHdrDisplay, isWindowsHost } from '../plugin/src/capture/desktop-capture.js';
+import {
+  captureDesktop,
+  captureDisplay,
+  composeLayout,
+  displayPixelSize,
+  displaysForCapture,
+  isHdrDisplay,
+  isWindowsHost,
+  virtualDesktopBounds
+} from '../plugin/src/capture/desktop-capture.js';
 
 const BOUNDS = { x: 0, y: 0, width: 1280, height: 720 };
 
@@ -95,5 +104,140 @@ describe('captureDisplay 在 HDR 显示器上的兜底', () => {
       pixelSize: { width: 1280, height: 720 }
     });
     expect(capture).toHaveBeenCalledWith({ types: ['screen'], thumbnailSize: { width: 1280, height: 720 } });
+  });
+});
+
+describe('多显示器虚拟桌面', () => {
+  const RIGHT = { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 };
+  const FIRST = { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 };
+
+  class FakeImage {
+    constructor() {
+      this.onload = null;
+      this.onerror = null;
+      this._src = '';
+    }
+
+    get src() {
+      return this._src;
+    }
+
+    set src(value) {
+      this._src = value;
+      this.onload?.();
+    }
+  }
+
+  function fakeCanvasWin(displays, navigator = MAC) {
+    const draws = [];
+    const doc = {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          fillStyle: '',
+          fillRect: () => {},
+          drawImage: (image, x, y, width, height) => {
+            draws.push({ src: image?.src, x, y, width, height });
+          },
+          getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 255]) })
+        }),
+        toDataURL: () => 'data:image/png;base64,COMPOSITE'
+      })
+    };
+    const capture = vi.fn(async ({ thumbnailSize }) => displays.map((display) => ({
+      id: `screen:${display.id}:0`,
+      display_id: String(display.id),
+      thumbnail: {
+        getSize: () => displayPixelSize(display),
+        toDataURL: () => `data:image/png;base64,D${display.id}-${thumbnailSize.width}x${thumbnailSize.height}`
+      }
+    })));
+    return {
+      draws,
+      win: {
+        navigator,
+        Image: FakeImage,
+        document: doc,
+        ztools: {
+          getAllDisplays: () => displays,
+          desktopCaptureSources: capture
+        }
+      },
+      capture
+    };
+  }
+
+  it('宿主提供 getAllDisplays 时返回全部显示器', () => {
+    const displays = [SDR_DISPLAY, RIGHT];
+    const win = { ztools: { getAllDisplays: () => displays } };
+    expect(displaysForCapture(win)).toEqual(displays);
+  });
+
+  it('宿主没有 getAllDisplays 时退回光标所在显示器', () => {
+    const win = {
+      ztools: {
+        getCursorScreenPoint: () => ({ x: 10, y: 20 }),
+        getDisplayNearestPoint: () => SDR_DISPLAY
+      }
+    };
+    expect(displaysForCapture(win)).toEqual([SDR_DISPLAY]);
+  });
+
+  it('虚拟桌面边界取所有显示器的并集（支持负坐标）', () => {
+    const displays = [
+      { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+      { id: 2, bounds: { x: -1280, y: -200, width: 1280, height: 720 }, scaleFactor: 1 }
+    ];
+    expect(virtualDesktopBounds(displays)).toEqual({ x: -1280, y: -200, width: 3200, height: 1280 });
+  });
+
+  it('混合 DPI 按最高缩放比合成，每台显示器落在虚拟桌面内的正确位置', () => {
+    const displays = [
+      { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 },
+      { id: 2, bounds: { x: -1280, y: 0, width: 1280, height: 720 }, scaleFactor: 1 }
+    ];
+    const layout = composeLayout(displays);
+    expect(layout.bounds).toEqual({ x: -1280, y: 0, width: 3200, height: 1080 });
+    expect(layout.scaleFactor).toBe(2);
+    expect({ width: layout.width, height: layout.height }).toEqual({ width: 6400, height: 2160 });
+    expect(layout.displays.map((entry) => ({
+      id: entry.display.id,
+      left: entry.left,
+      top: entry.top,
+      width: entry.width,
+      height: entry.height
+    }))).toEqual([
+      { id: 1, left: 2560, top: 0, width: 3840, height: 2160 },
+      { id: 2, left: 0, top: 0, width: 2560, height: 1440 }
+    ]);
+  });
+
+  it('并排的两台显示器按各自画面拼成一张整桌截图', async () => {
+    const displays = [FIRST, RIGHT];
+    const { win, capture, draws } = fakeCanvasWin(displays);
+
+    const result = await captureDesktop(win, displays);
+
+    expect(result.dataUrl).toBe('data:image/png;base64,COMPOSITE');
+    expect(result.pixelSize).toEqual({ width: 3840, height: 1080 });
+    expect(result.bounds).toEqual({ x: 0, y: 0, width: 3840, height: 1080 });
+    // 两台分辨率相同，只向宿主要一次捕获源。
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith({ types: ['screen'], thumbnailSize: { width: 1920, height: 1080 } });
+    // 过滤掉纯白兜底检测用的 16×16 采样。
+    const composited = draws.filter((draw) => draw.width !== 16 || draw.height !== 16);
+    expect(composited).toEqual([
+      { src: 'data:image/png;base64,D1-1920x1080', x: 0, y: 0, width: 1920, height: 1080 },
+      { src: 'data:image/png;base64,D2-1920x1080', x: 1920, y: 0, width: 1920, height: 1080 }
+    ]);
+  });
+
+  it('任一显示器开启 HDR 时整体回退，不向宿主要桌面帧', async () => {
+    const displays = [SDR_DISPLAY, { ...RIGHT, depthPerComponent: 10 }];
+    const { win, capture } = fakeCanvasWin(displays, WIN);
+
+    await expect(captureDesktop(win, displays)).rejects.toThrow('HDR 显示器的桌面捕获画面异常');
+    expect(capture).not.toHaveBeenCalled();
   });
 });

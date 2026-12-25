@@ -1,7 +1,7 @@
 // 截图预抓帧：触发瞬间就向宿主申请画面，与覆盖层窗口创建/加载并行。
 // 覆盖层直接取用这一帧，省掉「先出窗口、再采集」的串行等待。
 
-import { captureDisplay } from './desktop-capture.js';
+import { captureDesktop, captureDisplay } from './desktop-capture.js';
 
 const PRIME_KEY_PREFIX = 'dagu-ocr-capture-';
 // 主窗口隐藏后画面才会稳定，稍等一下再采集，避免把主窗口拍进冻帧。
@@ -24,7 +24,7 @@ function localStorageOf(win) {
 // 返回抓到的帧；失败时写入标记，让覆盖层立刻自己采集而不是干等。
 // publish:开发模式下额外把结果发到 vite 内存通道(localStorage 按 origin 隔离,
 // http 主页面写下的帧 file:// 覆盖层读不到);正式版不传,行为与原来一致。
-export async function primeCaptureFrame({ win, display, key, delayMs = PRIME_DELAY_MS, publish = null }) {
+export async function primeCaptureFrame({ win, display, displays, key, delayMs = PRIME_DELAY_MS, publish = null }) {
   const store = localStorageOf(win);
   if (!store || !key) return null;
   const cleanUp = () => {
@@ -47,7 +47,9 @@ export async function primeCaptureFrame({ win, display, key, delayMs = PRIME_DEL
   try {
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     const startedAt = Date.now();
-    const capture = await captureDisplay(win, display);
+    const capture = Array.isArray(displays) && displays.length
+      ? await captureDesktop(win, displays)
+      : await captureDisplay(win, display);
     const dataUrl = String(capture?.dataUrl || '');
     if (!dataUrl) throw new Error('未获取到屏幕画面');
     const payload = { dataUrl, pixelSize: capture.pixelSize, captureMs: Date.now() - startedAt };

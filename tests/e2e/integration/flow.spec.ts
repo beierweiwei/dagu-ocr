@@ -198,6 +198,89 @@ test.describe('截图窗口回退流程', () => {
     )).toContain('data:image/png')
   })
 
+  test('多显示器截图铺满整个虚拟桌面并拼合所有屏幕', async ({ page }) => {
+    const captureImage = `data:image/png;base64,${TEST_IMAGE_1x1}`
+    const displays = [
+      { id: 1, bounds: { x: 0, y: 0, width: 1280, height: 720 }, scaleFactor: 1 },
+      { id: 2, bounds: { x: 1280, y: 0, width: 1280, height: 720 }, scaleFactor: 1 }
+    ]
+
+    await page.addInitScript(({ imageUrl, displays }) => {
+      const testWindow = window as unknown as {
+        __multiScreen: { captures: number; options: Record<string, unknown> | null; url: string | null }
+      }
+      testWindow.__multiScreen = { captures: 0, options: null, url: null }
+      localStorage.setItem('dagu-ocr.preferences', JSON.stringify({
+        ocrProviderId: 'ztools:mock-ocr',
+        translationProviderId: 'ztools:mock-translation',
+        sourceLang: 'auto',
+        targetLang: 'zh-CN',
+        syncSecrets: false
+      }))
+      window.ztools = {
+        providers: {
+          getProviders: async (type) => [{ id: `mock-${type}`, label: `测试 ${type}` }],
+          invokeProvider: async () => 'Mock OCR Result'
+        },
+        copyText: () => true,
+        hideMainWindow: () => {},
+        showMainWindow: () => {},
+        getCursorScreenPoint: () => ({ x: 640, y: 360 }),
+        screenToDipPoint: (point) => point,
+        getAllDisplays: () => displays,
+        getDisplayNearestPoint: () => displays[0],
+        desktopCaptureSources: async () => {
+          testWindow.__multiScreen.captures += 1
+          return displays.map((display) => ({
+            id: `screen:${display.id}:0`,
+            display_id: String(display.id),
+            thumbnail: {
+              getSize: () => ({ width: display.bounds.width, height: display.bounds.height }),
+              toDataURL: () => imageUrl
+            }
+          }))
+        },
+        createBrowserWindow: (url: string, options: Record<string, unknown>) => {
+          testWindow.__multiScreen.url = url
+          testWindow.__multiScreen.options = options
+          return {
+            close: () => {},
+            show: () => {},
+            focus: () => {},
+            isVisible: () => true,
+            setBounds: () => {},
+            moveTop: () => {}
+          }
+        }
+      }
+    }, { imageUrl: captureImage, displays })
+
+    await page.goto('/index.html')
+    await page.waitForLoadState('networkidle')
+    await page.evaluate(() => window.app.onPluginEnter({ code: 'screenshot' }))
+
+    const state = await page.evaluate(() => {
+      const testWindow = window as unknown as {
+        __multiScreen: { captures: number; options: Record<string, unknown> | null; url: string | null }
+      }
+      return testWindow.__multiScreen
+    })
+    expect(state.options).toMatchObject({ x: 0, y: 0, width: 2560, height: 720 })
+    expect(state.url).toContain('displayWidth=2560')
+    expect(state.url).toContain('displayHeight=720')
+
+    const primeKey = decodeURIComponent(String(state.url).match(/primeKey=([^&]+)/)?.[1] || '')
+    await expect.poll(async () => {
+      const raw = await page.evaluate((key) => localStorage.getItem(key), primeKey)
+      return raw ? JSON.parse(raw).pixelSize : null
+    }).toEqual({ width: 2560, height: 720 })
+    const captures = await page.evaluate(() => {
+      const testWindow = window as unknown as { __multiScreen: { captures: number } }
+      return testWindow.__multiScreen.captures
+    })
+    expect(captures).toBe(1)
+  })
+
   test('覆盖层采集失败后回退 ZTools 系统截图', async ({ page }) => {
     const captureImage = `data:image/png;base64,${TEST_IMAGE_1x1}`
 

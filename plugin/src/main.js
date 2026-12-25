@@ -3,7 +3,7 @@ import App from './App.vue';
 import './styles.css';
 import { OCRApp } from './ocr.js';
 import { pngSizeFromDataUrl } from './image-size.js';
-import { displayUnderCursor, isDesktopCaptureSupported, isHdrDisplay } from './capture/desktop-capture.js';
+import { desktopDisplay, displayUnderCursor, displaysForCapture, isDesktopCaptureSupported, isHdrDisplay } from './capture/desktop-capture.js';
 import { createPrimeKey, primeCaptureFrame, publishPrimedFrame } from './capture/prime-frame.js';
 import { acknowledgeHandoff } from './share/handoff.js';
 import { resolveChildWindowBase } from './child-window-url.js';
@@ -358,11 +358,13 @@ function startScreenshotFlow() {
   controller.showStatus('正在准备截图...');
   closeOverlayWindow();
 
-  const display = displayUnderCursor(win);
+  const displays = displaysForCapture(win);
   // HDR 显示器上桌面捕获源拿不到正常画面，插件接口里也没有映射后的整帧：
   // 直接用 ZTools 自带的截图框选（它走 GDI，HDR 下颜色正常），选完回到同一套标注界面。
-  if (isHdrDisplay(display, win.navigator)) {
-    console.info('[capture] HDR 显示器，改用系统截图框选:', display?.id, display?.depthPerComponent, display?.colorSpace);
+  const hdrDisplays = displays.filter((item) => isHdrDisplay(item, win.navigator));
+  if (hdrDisplays.length) {
+    console.info('[capture] HDR 显示器，改用系统截图框选:',
+      hdrDisplays.map((item) => `${item?.id}/${item?.depthPerComponent}/${item?.colorSpace}`).join(', '));
     startNativeScreenshotFlow();
     return;
   }
@@ -372,14 +374,16 @@ function startScreenshotFlow() {
     return;
   }
 
-  const bounds = display?.bounds || { x: 0, y: 0, width: 1280, height: 800 };
+  // 覆盖层窗口覆盖所有显示器组成的虚拟桌面，冻结画面也由各显示器画面拼接而成。
+  const display = desktopDisplay(displays);
+  const bounds = display.bounds;
   // 抓帧与覆盖层窗口创建并行：窗口加载完成时画面通常已就绪，不再等第二轮采集。
   // 开发模式下 localStorage 跨 origin 不共享,帧改经 vite 内存通道交接(正式版走 localStorage)。
   const primeKey = createPrimeKey();
   const frameChannel = isDevSession() ? win.location.origin : '';
   void primeCaptureFrame({
     win,
-    display,
+    displays,
     key: primeKey,
     publish: frameChannel ? { endpoint: frameChannel } : null
   });
